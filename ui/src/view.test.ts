@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { buildKameaView, buildView } from "./view";
-import { T0, aeonState, emptyState, phoneState, reviewState, sketchState } from "../dev/fixtures";
+import { T0, approvalState, approvedState, mergeRequest, aeonState, emptyState, phoneState, reviewState, sketchState } from "../dev/fixtures";
 import type { Ask, Kamea, StateView } from "./api/types";
 import { parseKamea } from "./api/validate";
 
@@ -306,4 +306,28 @@ test("a Familiar's tail is its review phase, and only a known phase", () => {
   expect(tailFor(null)).toBe("");
   expect(tailFor(undefined)).toBe("");
   expect(tailFor("\x1b[31mevil")).toBe("");
+});
+
+describe("approvals", () => {
+  test("an approval ask has its own tag and keys", () => {
+    const v = buildView(approvalState(), T0, null, 0);
+    expect(v.asks[0]).toMatchObject({ seq: 60, tag: "approval", keys: "[a]pprove  [d]eny  [enter] jump", archonName: "Sabaoth" });
+    expect(v.approved).toEqual([]);
+  });
+  test("waiting and queued merges make the APPROVED block", () => {
+    const v = buildView(approvedState(), T0, null, 0);
+    expect(v.approved.map((a) => [a.archonName, a.what, a.waitsOn])).toEqual([
+      ["Sabaoth", "acme/widgets #12 merge", "waits on: ci, reviewed"],
+      ["Iao", "acme/widgets #15 merge", "queued"],
+    ]);
+  });
+  test("the PR number comes from the request, not its summary; its number is shown as the request", () => {
+    const s = approvedState();
+    s.requests = [mergeRequest({ seq: 8, status: "waiting", summary: "a summary with no reference", number: 12 }), mergeRequest({ seq: 9, status: "queued", summary: "squash acme/widgets#99 as me", number: null })];
+    const v = buildView(s, T0, null, 0);
+    expect(v.approved.map((a) => [a.seq, a.what])).toEqual([[8, "acme/widgets #12 merge"], [9, "acme/widgets merge"]]);
+  });
+  test("nothing approved, no block", () => {
+    expect(buildView(sketchState(), T0, null, 0).approved).toEqual([]);
+  });
 });

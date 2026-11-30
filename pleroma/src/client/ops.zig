@@ -7,6 +7,7 @@ const model = @import("../core/model.zig");
 const client_mod = @import("client.zig");
 const rt = @import("../rt.zig");
 const money = @import("../billing/money.zig");
+const gh = @import("../approvals/gh.zig");
 
 const Allocator = std.mem.Allocator;
 const Client = client_mod.Client;
@@ -329,6 +330,111 @@ pub fn verdict(c: *const Client, arena: Allocator, args: VerdictArgs) !Outcome {
     var long = c.*;
     long.timeout_ms = @max(c.timeout_ms, fingerprint_timeout_ms);
     return runText(&long, arena, .{ .verdict = .{ .verdict = args.verdict, .notes = args.notes, .familiar = args.familiar } }, text);
+}
+
+/// An Archon asks Pleroma to run a gated GitHub action. serve's preflight reads the repo
+/// of a push or a tag from its folder's remote, and sets the summary, the rule and the rest;
+/// what is sent here is only the action. Preflight runs gh and git inside the request, so it
+/// has the raised timeout: a timeout followed by a retry would file the request twice.
+pub fn request(c: *const Client, arena: Allocator, action: gh.Action) !Outcome {
+    var long = c.*;
+    long.timeout_ms = @max(c.timeout_ms, fingerprint_timeout_ms);
+    const cmd: core.Command = .{ .approval_request = .{
+        .kind = std.meta.activeTag(action),
+        .repo = switch (action) {
+            .push, .tag => "",
+            inline else => |a| a.repo,
+        },
+        .summary = try gh.summaryLine(arena, action, null, null),
+        .display = try gh.displayText(arena, action, null, null),
+        .action = try gh.actionJson(arena, action),
+    } };
+    const r = switch (try run(&long, arena, cmd)) {
+        .reply => |r| r,
+        .end => |o| return o,
+    };
+    const found = findEvent(r, "approval_requested") orelse return .{ .refused = "The server's answer wasn't understood." };
+    if (str(found.body, "rule")) |rule| {
+        if (std.mem.eql(u8, rule, "free")) return .{ .ok = try std.fmt.allocPrint(arena, "Pleroma is running it now; the result comes by mail (request {d}).", .{found.seq}) };
+    }
+    return .{ .ok = try std.fmt.allocPrint(arena, "Asked the user to approve (request {d}). Keep working; the result comes by mail. Don't try it another way.", .{found.seq}) };
+}
+
+/// An Archon withdraws one of its open requests.
+pub fn withdraw(c: *const Client, arena: Allocator, request_seq: u64) !Outcome {
+    return runText(c, arena, .{ .approval_withdraw = .{ .request = request_seq } }, try std.fmt.allocPrint(arena, "Withdrew request {d}.", .{request_seq}));
+}
+
+/// The requests the server lists for the caller, one line each. show_archon names whose
+/// each is, for the user's list.
+pub fn requests(c: *const Client, arena: Allocator, show_archon: bool) !Outcome {
+    return requestLines(c, arena, show_archon, false);
+}
+
+/// The user's list of requests still open (pending, waiting, queued or running).
+pub fn openRequests(c: *const Client, arena: Allocator) !Outcome {
+    return requestLines(c, arena, true, true);
+}
+
+fn requestLines(c: *const Client, arena: Allocator, show_archon: bool, open_only: bool) !Outcome {
+    const r = switch (try settle(arena, c.get(arena, "/v1/approvals"))) {
+        .reply => |r| r,
+        .end => |o| return o,
+    };
+    const list = arrayOf(r.json, "requests") orelse return .{ .refused = "The server's answer wasn't understood." };
+    var out: std.ArrayList(u8) = .empty;
+    for (list) |item| {
+        const o = objectOf(item) orelse continue;
+        const status = str(o, "status") orelse continue;
+        if (open_only) {
+            const s = std.meta.stringToEnum(model.ApprovalStatus, status) orelse continue;
+            if (!model.approvalOpen(s)) continue;
+        }
+        if (out.items.len > 0) try out.append(arena, '\n');
+        try out.print(arena, "request {d}", .{int(o, "seq")});
+        if (show_archon and openStatus(status)) if (askOf(o)) |n| try out.print(arena, " \u{00B7} ask {d}", .{n});
+        if (show_archon) try out.print(arena, " \u{00B7} {s}", .{str(o, "archon_name") orelse "?"});
+        try out.print(arena, " \u{00B7} {s} \u{00B7} {s}", .{ status, str(o, "summary") orelse "" });
+        if (str(o, "detail")) |d| if (d.len > 0) try out.print(arena, " ({s})", .{d});
+        if (openStatus(status)) if (str(o, "display")) |text| try appendIndented(arena, &out, text);
+    }
+    if (out.items.len == 0) return .{ .ok = if (open_only) "No open requests." else "No requests." };
+    return .{ .ok = out.items };
+}
+
+fn openStatus(status: []const u8) bool {
+    const s = std.meta.stringToEnum(model.ApprovalStatus, status) orelse return false;
+    return model.approvalOpen(s);
+}
+
+fn askOf(o: std.json.ObjectMap) ?u64 {
+    const v = o.get("ask") orelse return null;
+    return if (v == .integer and v.integer >= 0) @intCast(v.integer) else null;
+}
+
+/// Each line of text on a line of its own, indented four spaces.
+pub fn appendIndented(arena: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\r\n"), '\n');
+    while (it.next()) |line| try out.print(arena, "\n    {s}", .{std.mem.trimEnd(u8, line, "\r")});
+}
+
+/// Request seq's display text, for each open request that has one.
+pub const Display = struct { seq: u64, text: []const u8 };
+
+pub fn displays(c: *const Client, arena: Allocator) []const Display {
+    const r = (settle(arena, c.get(arena, "/v1/approvals")) catch return &.{});
+    const got = switch (r) {
+        .reply => |x| x,
+        .end => return &.{},
+    };
+    var out: std.ArrayList(Display) = .empty;
+    for (arrayOf(got.json, "requests") orelse return &.{}) |item| {
+        const o = objectOf(item) orelse continue;
+        const text = str(o, "display") orelse continue;
+        if (text.len == 0) continue;
+        out.append(arena, .{ .seq = @intCast(@max(int(o, "seq"), 0)), .text = text }) catch return &.{};
+    }
+    return out.items;
 }
 
 pub fn fail(c: *const Client, arena: Allocator, reason: []const u8) !Outcome {

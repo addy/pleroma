@@ -517,7 +517,7 @@ pub const RexSink = struct {
             return;
         }
         switch (effect) {
-            .launch, .refresh_codex, .write_seal, .run_verify, .cancel_verify, .write_packet => return,
+            .launch, .refresh_codex, .write_seal, .run_verify, .cancel_verify, .write_packet, .run_approval => return,
             else => {},
         }
         const job = self.gpa.create(Job) catch return self.logger.write(.err, "rex: out of memory queueing {t}", .{effect});
@@ -663,7 +663,7 @@ pub const RexSink = struct {
                 try self.addNudge(e.agent);
                 self.attemptNudge(a, e.agent);
             },
-            .launch, .refresh_codex, .write_seal, .run_verify, .cancel_verify, .write_packet => {},
+            .launch, .refresh_codex, .write_seal, .run_verify, .cancel_verify, .write_packet, .run_approval => {},
         }
     }
 

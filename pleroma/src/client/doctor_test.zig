@@ -15,6 +15,7 @@ const Fake = struct {
     missing: []const []const u8 = &.{},
     hanging: []const []const u8 = &.{},
     git_out: []const u8 = "git version 2.51.0.windows.2\n",
+    gh_out: []const u8 = "gh version 2.63.0 (2025-01-08)\nhttps://github.com/cli/cli/releases/tag/v2.63.0\n",
     rex_out: []const u8 = "rex 0.1.0-preview.25\napi: revision 24\n",
     runs: usize = 0,
     wrong_deadline: usize = 0,
@@ -35,7 +36,7 @@ const Fake = struct {
         const exe = argv[0];
         if (named(self.missing, exe)) return error.FileNotFound;
         if (named(self.hanging, exe)) return error.Timeout;
-        const out: []const u8 = if (std.mem.eql(u8, exe, "C:\\fake\\rex.com")) self.rex_out else if (std.mem.eql(u8, exe, "C:\\fake\\claude.exe")) "2.1.0 (Claude Code)\n" else if (std.mem.eql(u8, exe, "C:\\fake\\git.exe")) self.git_out else if (std.mem.eql(u8, exe, "zig")) "0.17.1\n" else "1.3.0\n";
+        const out: []const u8 = if (std.mem.eql(u8, exe, "C:\\fake\\rex.com")) self.rex_out else if (std.mem.eql(u8, exe, "C:\\fake\\claude.exe")) "2.1.0 (Claude Code)\n" else if (std.mem.eql(u8, exe, "C:\\fake\\git.exe")) self.git_out else if (std.mem.eql(u8, exe, "C:\\fake\\gh.exe")) self.gh_out else if (std.mem.eql(u8, exe, "zig")) "0.17.1\n" else "1.3.0\n";
         return .{ .code = 0, .stdout = out, .stderr = "" };
     }
 };
@@ -97,6 +98,7 @@ const Rig = struct {
             .rex = "C:\\fake\\rex.com",
             .claude = "C:\\fake\\claude.exe",
             .git = "C:\\fake\\git.exe",
+            .gh = "C:\\fake\\gh.exe",
             .data = r.data,
             .serve_answers = r.serve_answers,
             .keys_running = r.keys_running,
@@ -122,7 +124,7 @@ test "every check passes on a healthy machine (no skill required by default)" {
     try r.init("[client]\nremote_control = true # on\n", false);
     defer r.deinit();
     const list = try r.checks(r.cwd);
-    const names = [_][]const u8{ "rex", "claude", "remote control", "zig", "bun", "claude trust", "git", "aeon home", "qrng key", "qrng pool", "ui", "api billing", "serve", "keys" };
+    const names = [_][]const u8{ "rex", "claude", "remote control", "zig", "bun", "claude trust", "git", "aeon home", "qrng key", "qrng pool", "ui", "api billing", "approvals", "serve", "keys" };
     try testing.expectEqual(names.len, list.len);
     for (names, list) |n, c| {
         try testing.expectEqualStrings(n, c.name);
@@ -385,7 +387,8 @@ test "the API lines: off, on, used up, and never the key" {
         try testing.expectEqual(doctor.Status.ok, list[i].status);
         try testing.expectEqualStrings(w[1], list[i].detail);
     }
-    try testing.expectEqualStrings("serve", list[14].name);
+    try testing.expectEqualStrings("approvals", list[14].name);
+    try testing.expectEqualStrings("serve", list[15].name);
     for ([_][]const u8{ try doctor.formatText(r.a(), list), try doctor.formatJson(r.a(), list) }) |out| {
         try testing.expect(std.mem.find(u8, out, "CANARY") == null);
         try testing.expect(std.mem.find(u8, out, "api key") != null);
@@ -467,4 +470,116 @@ test "Horos's home: not in a git repo, and trusted" {
     const warn = try Rig.find(try r.checks(r.cwd), "aeon home");
     try testing.expectEqual(doctor.Status.warn, warn.status);
     try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "Claude doesn't trust {s}: the first review is refused until you open Claude Code there once and accept", .{horos}), warn.detail);
+}
+
+/// Every check named name, in order.
+fn checksNamed(arena: std.mem.Allocator, list: []const doctor.Check, name: []const u8) ![]const doctor.Check {
+    var out: std.ArrayList(doctor.Check) = .empty;
+    for (list) |c| if (std.mem.eql(u8, c.name, name)) try out.append(arena, c);
+    return out.items;
+}
+
+test "the approvals lines: off, on with rules, a config problem, and gh missing" {
+    var r: Rig = undefined;
+    try r.init("", true);
+    defer r.deinit();
+
+    // Off: one line, and gh is not run.
+    var list = try r.checks(r.cwd);
+    var c = try Rig.find(list, "approvals");
+    try testing.expectEqual(doctor.Status.ok, c.status);
+    try testing.expectEqualStrings("off", c.detail);
+    try testing.expectError(error.NoSuchCheck, Rig.find(list, "gh"));
+    try testing.expectEqualStrings("api billing", list[11].name);
+    try testing.expectEqualStrings("approvals", list[12].name);
+    try testing.expectEqualStrings("serve", list[13].name);
+
+    // On with two rules: the count, then gh's path and version.
+    try r.tmp.dir.createDirPath(io, "data");
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/approvals.on", .data = "on\n" });
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"repos\":{\"acme/*\":{\"merge\":\"approve\"},\"me/scratch\":{\"push\":\"free\"}}}}" });
+    list = try r.checks(r.cwd);
+    var found = try checksNamed(r.a(), list, "approvals");
+    try testing.expectEqual(@as(usize, 1), found.len);
+    try testing.expectEqual(doctor.Status.ok, found[0].status);
+    try testing.expectEqualStrings("on (2 repo rules)", found[0].detail);
+    c = try Rig.find(list, "gh");
+    try testing.expectEqual(doctor.Status.ok, c.status);
+    try testing.expectEqualStrings("C:\\fake\\gh.exe (2.63.0)", c.detail);
+    try testing.expectEqualStrings("approvals", list[12].name);
+    try testing.expectEqualStrings("gh", list[13].name);
+    try testing.expect(!doctor.anyFailed(list));
+
+    // The count is of config.json's rules, whatever its number.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"repos\":{\"acme/*\":{\"merge\":\"approve\"}}}}" });
+    try testing.expectEqualStrings("on (1 repo rules)", (try Rig.find(try r.checks(r.cwd), "approvals")).detail);
+
+    // gh that doesn't run: a warning that says what stops working.
+    r.fake.missing = &.{"C:\\fake\\gh.exe"};
+    c = try Rig.find(try r.checks(r.cwd), "gh");
+    try testing.expectEqual(doctor.Status.warn, c.status);
+    try testing.expectEqualStrings("approved actions can't run until gh does (gh not found: C:\\fake\\gh.exe; set PLEROMA_GH)", c.detail);
+    r.fake.missing = &.{};
+
+    // A config problem: the line says every action needs approval.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":true}" });
+    list = try r.checks(r.cwd);
+    found = try checksNamed(r.a(), list, "approvals");
+    try testing.expectEqual(@as(usize, 2), found.len);
+    // A failed-closed config has requests off.
+    try testing.expectEqualStrings("on (gate only \u{2014} requests off)", found[0].detail);
+    try testing.expectEqual(doctor.Status.warn, found[1].status);
+    try testing.expect(std.mem.startsWith(u8, found[1].detail, "config problem: approvals in "));
+    try testing.expect(std.mem.endsWith(u8, found[1].detail, "; every action needs approval"));
+    try testing.expect(!doctor.anyFailed(list));
+}
+
+test "doctor lists approvals config warnings and dropped deny_tools entries" {
+    var r: Rig = undefined;
+    try r.init("", true);
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(io, "data");
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/approvals.on", .data = "on\n" });
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"deny_tools\":[\"mcp__github__merge_pull_request\",\"Bash(rm *)\"],\"repos\":{\"acme\":{\"mergee\":\"approve\",\"account\":\"@me\"}},\"typo\":1}}" });
+    const list = try r.checks(r.cwd);
+    const found = try checksNamed(r.a(), list, "approvals");
+    var joined: std.ArrayList(u8) = .empty;
+    for (found[1..]) |c| {
+        try testing.expectEqual(doctor.Status.warn, c.status);
+        try joined.appendSlice(r.a(), c.detail);
+        try joined.append(r.a(), '\n');
+    }
+    for ([_][]const u8{ "typo", "acme/*", "mergee", "@me", "Bash(rm *)" }) |needle| {
+        try testing.expect(std.mem.indexOf(u8, joined.items, needle) != null);
+    }
+    try testing.expect(std.mem.indexOf(u8, joined.items, "mcp__github__merge_pull_request") == null);
+    try testing.expect(!doctor.anyFailed(list));
+}
+
+test "doctor warns when config.json can't be parsed" {
+    var r: Rig = undefined;
+    try r.init("", true);
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(io, "data");
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{nope" });
+    const list = try r.checks(r.cwd);
+    const c = try Rig.find(list, "config");
+    try testing.expectEqual(doctor.Status.warn, c.status);
+    try testing.expect(std.mem.indexOf(u8, c.detail, "agent_env") != null);
+    try testing.expect(!doctor.anyFailed(list));
+    // A healthy config adds no line.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{}" });
+    try testing.expectError(error.NoSuchCheck, Rig.find(try r.checks(r.cwd), "config"));
+}
+
+test "the approvals line says gate only while requests are off" {
+    var r: Rig = undefined;
+    try r.init("", true);
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(io, "data");
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/approvals.on", .data = "on\n" });
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"requests\":false}}" });
+    const c = try Rig.find(try r.checks(r.cwd), "approvals");
+    try testing.expectEqual(doctor.Status.ok, c.status);
+    try testing.expectEqualStrings("on (gate only \u{2014} requests off)", c.detail);
 }

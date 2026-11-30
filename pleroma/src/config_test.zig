@@ -21,6 +21,25 @@ test "missing config.json returns empty defaults" {
     try testing.expectEqual(@as(usize, 0), cfg.extra.len);
 }
 
+test "agentEnv reads per-role pairs and skips bad ones" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cfg = try config.parse(a,
+        \\{"agent_env":{"aeon":{"REVIEW_SESSION":"1","pleroma_data":"x","PLEROMA_X":"y","bad-name":"z","1A":"q","N":3,"_ok":"v"},"archon":"nope"}}
+    );
+    var skipped: std.ArrayList([]const u8) = .empty;
+    const env = try config.agentEnv(a, cfg, .aeon, &skipped);
+    try testing.expectEqual(@as(usize, 2), env.len);
+    try testing.expectEqualStrings("REVIEW_SESSION=1", env[0]);
+    try testing.expectEqualStrings("_ok=v", env[1]);
+    try testing.expectEqual(@as(usize, 5), skipped.items.len);
+    try testing.expectEqual(@as(usize, 0), (try config.agentEnv(a, cfg, .archon, null)).len);
+    try testing.expectEqual(@as(usize, 0), (try config.agentEnv(a, cfg, .familiar, null)).len);
+    // The key survives a save round-trip as an unknown key.
+    try testing.expect(std.mem.indexOf(u8, try config.formatJson(a, cfg), "agent_env") != null);
+}
+
 test "parse supports preset shorthand, 1-liner command string, and full object" {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();

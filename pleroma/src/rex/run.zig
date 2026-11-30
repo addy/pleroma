@@ -9,17 +9,28 @@ const Job = @import("../proc/job.zig").Job;
 
 pub const Result = struct { code: u8, stdout: []const u8, stderr: []const u8 };
 pub const RunFn = *const fn (ctx: ?*anyopaque, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) anyerror!Result;
+/// As RunFn, with env as the child's whole environment in place of the parent's.
+pub const RunEnvFn = *const fn (ctx: ?*anyopaque, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) anyerror!Result;
 
 pub const Runner = struct {
     ctx: ?*anyopaque,
     runFn: RunFn,
+    /// Null for a runner that only gives children the parent's environment.
+    runEnvFn: ?RunEnvFn = null,
 
     pub fn run(self: Runner, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) !Result {
         return self.runFn(self.ctx, arena, argv, stdin, timeout_ms);
     }
+
+    /// As run, with env as the child's whole environment. A runner without runEnvFn gives
+    /// error.EnvUnsupported, so a child that needs its environment never runs without it.
+    pub fn runEnv(self: Runner, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) !Result {
+        const f = self.runEnvFn orelse return error.EnvUnsupported;
+        return f(self.ctx, arena, argv, stdin, timeout_ms, env);
+    }
 };
 
-/// Real processes. The parent's environment; stdin from `stdin`, or NUL (/dev/null) when null;
+/// Real processes. The parent's environment, or runEnv's; stdin from `stdin`, or NUL (/dev/null) when null;
 /// stdout and stderr captured, each cut at max_output bytes (the rest is read and dropped).
 /// The child runs in a kill-on-close Job (proc/job.zig), so its own children die with it.
 /// A child still running at timeout_ms is killed with its Job, and the call returns error.Timeout.
@@ -28,15 +39,19 @@ pub const ProcessRunner = struct {
     max_output: usize = 1 << 20,
 
     pub fn runner(self: *ProcessRunner) Runner {
-        return .{ .ctx = self, .runFn = runErased };
+        return .{ .ctx = self, .runFn = runErased, .runEnvFn = runEnvErased };
     }
 
     fn runErased(ctx: ?*anyopaque, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) anyerror!Result {
+        return runEnvErased(ctx, arena, argv, stdin, timeout_ms, rt.env());
+    }
+
+    fn runEnvErased(ctx: ?*anyopaque, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) anyerror!Result {
         const self: *ProcessRunner = @ptrCast(@alignCast(ctx.?));
         if (builtin.os.tag == .windows) {
-            return win32.runProcess(self.max_output, arena, argv, stdin, timeout_ms);
+            return win32.runProcess(self.max_output, arena, argv, stdin, timeout_ms, env);
         }
-        return posix_impl.runProcess(self.max_output, arena, argv, stdin, timeout_ms);
+        return posix_impl.runProcess(self.max_output, arena, argv, stdin, timeout_ms, env);
     }
 };
 
@@ -72,7 +87,7 @@ const win32 = struct {
     const WAIT_OBJECT_0: win.DWORD = 0;
     const WAIT_TIMEOUT: win.DWORD = 0x102;
 
-    fn runProcess(max_output: usize, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) !Result {
+    fn runProcess(max_output: usize, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) !Result {
         const io = rt.io();
         var job = try Job.create();
         // Closing the Job kills whatever is still running in it.
@@ -80,7 +95,7 @@ const win32 = struct {
         defer if (job_open) job.close();
         var child = try std.process.spawn(io, .{
             .argv = argv,
-            .environ_map = rt.env(),
+            .environ_map = env,
             .stdin = if (stdin != null) .pipe else .ignore,
             .stdout = .pipe,
             .stderr = .pipe,
@@ -203,15 +218,15 @@ const posix_impl = struct {
         try io.sleep(.fromMilliseconds(ms), .awake);
     }
 
-    fn runProcess(max_output: usize, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) !Result {
+    fn runProcess(max_output: usize, arena: std.mem.Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) !Result {
         if (argv.len == 0) return error.FileNotFound;
         const io = rt.io();
 
-        const exe_z = try resolveExe(arena, argv[0], rt.env().get("PATH"));
+        const exe_z = try resolveExe(arena, argv[0], env.get("PATH"));
         const argv_z = try arena.allocSentinel(?[*:0]const u8, argv.len, null);
         for (argv, 0..) |arg, i| argv_z[i] = (try arena.dupeSentinel(u8, arg, 0)).ptr;
 
-        const env_block = try rt.env().createPosixBlock(gpa, .{});
+        const env_block = try env.createPosixBlock(gpa, .{});
         defer env_block.deinit(gpa);
 
         const out_pipe = try makePipe();

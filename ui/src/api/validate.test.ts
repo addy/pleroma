@@ -310,3 +310,18 @@ test("a bad review field names its path", () => {
   expect(path((w) => { w.aeons[0].reviewing = 3; })).toBe("aeons[0].reviewing");
   expect(path((w) => { w.archons[0].familiars[0].review = 3; })).toBe("archons[0].familiars[0].review");
 });
+
+test("requests and an ask's request parse; absent they stay absent", () => {
+  const base = { seq: 1, archons: [], asks: [] };
+  expect("requests" in parseStateView(base)).toBe(false);
+  const ask = { seq: 5, ts: 1, archon: "a", archon_name: "A", agent: "a", agent_name: "A", kind: "approval", text: "t", choices: [] };
+  const req = { seq: 7, archon: "a", archon_name: "A", kind: "merge", repo: "acme/widgets", summary: "s", display: "d", status: "pending", head: null, conditions: ["ci"], ask: 5, detail: null, login: null, note: "ship it", number: 12 };
+  const s = parseStateView({ ...base, asks: [{ ...ask, request: 7 }, ask], requests: [req] });
+  expect(s.asks[0]!.request).toBe(7);
+  expect("request" in s.asks[1]!).toBe(false);
+  expect(s.requests).toEqual([req]);
+  // An older server sends neither note nor number.
+  const { note: _n, number: _u, ...old } = req;
+  expect(parseStateView({ ...base, asks: [], requests: [old] }).requests).toEqual([{ ...old, note: null, number: null }]);
+  expect(() => parseStateView({ ...base, requests: [{ ...req, conditions: [1] }] })).toThrow();
+});

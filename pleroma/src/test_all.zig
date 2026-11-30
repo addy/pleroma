@@ -81,4 +81,8 @@ test {
     _ = @import("billing/runner_test.zig");
     _ = @import("billing/module_test.zig");
     _ = @import("billing/cli_test.zig");
+    _ = @import("approvals/config_test.zig");
+    _ = @import("approvals/gh_test.zig");
+    _ = @import("approvals/runner_test.zig");
+    _ = @import("approvals/classify_test.zig");
 }

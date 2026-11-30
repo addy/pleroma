@@ -344,7 +344,7 @@ pub const Launcher = struct {
             (config.findHarness(cfg, snap.a.harness orelse "") orelse return error.MissingHarness)
         else
             null;
-        try files.writeAdapters(a, io, self.data, self.shared, self.exes.pleroma);
+        try files.writeAdaptersWith(a, io, self.data, self.shared, self.exes.pleroma, self.logger);
         try self.writeReviewSettings(a, snap);
         if (mode != .@"resume") {
             const fresh = mode == .fresh;
@@ -370,7 +370,11 @@ pub const Launcher = struct {
             _ = try files.writeBrief(a, io, self.shared, snap.a.id, bytes);
         }
         const archon_skill = config.resolveArchonSkill(env, cfg);
+        var skipped: std.ArrayList([]const u8) = .empty;
+        const agent_env = try config.agentEnv(a, cfg, snap.a.role, &skipped);
+        for (skipped.items) |why| self.logger.write(.warn, "launch: {s}: {s}", .{ snap.a.id, why });
         return recipe.argvWith(a, self.exes, dirs, snap.a, mode, self.opts.archon_argv, .{
+            .env = agent_env,
             .archon_skill = if (archon_skill.len > 0) archon_skill else null,
             .custom_harness = custom_spec,
         });
@@ -386,7 +390,7 @@ pub const Launcher = struct {
         var dir = try std.Io.Dir.cwd().createDirPathOpen(rt.io(), self.data, .{});
         defer dir.close(rt.io());
         const sub = try std.fmt.allocPrint(a, "adapters/claude/aeon-{s}-review.json", .{snap.a.id});
-        const bytes = try configs.claudeSettingsWith(a, .aeon, self.exes.pleroma, self.shared, &.{folder});
+        const bytes = try configs.claudeSettingsWith(a, .aeon, self.exes.pleroma, self.shared, &.{folder}, try files.approvalsGate(a, rt.io(), self.data));
         _ = try files.writeIfChanged(rt.io(), dir, sub, bytes);
     }
 

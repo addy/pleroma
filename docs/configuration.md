@@ -69,6 +69,72 @@ Create `<data>/config.json` manually, or let `pleroma harness` / `Pleroma · UI`
 }
 ```
 
+### Per-role environment (`agent_env`)
+
+`agent_env` sets environment variables for every launch, resume and wake of agents of one role (`archon`, `familiar`, `aeon`), Claude and custom harnesses alike. Use it when a tool's hook that should skip reviewer sessions looks for a variable:
+
+```json
+{ "agent_env": { "aeon": { "REVIEW_SESSION": "1" }, "familiar": {}, "archon": {} } }
+```
+
+Values must be strings. Names must match `[A-Za-z_][A-Za-z0-9_]*` and must not start with `PLEROMA_` (any case); anything else is ignored with a log line, and a launch never fails over it. With the key missing or a role's map empty, the launch command is unchanged. It is read at each launch, so edits apply to the next one.
+
+The values are passed on the agent's command line, so they show in the machine's process list and in Rex's session record. Don't put a secret in `agent_env`.
+
+### Approvals (`approvals`)
+
+Approvals puts the user between an Archon and the GitHub actions that are hard to take back. While it is on, an Archon (or a Familiar, through its Archon) asks Pleroma to merge, push, release, tag, comment, review or make another GitHub write call; the user approves or denies in the Pleroma pane or the CLI, and Pleroma runs the approved action itself with `gh` and `git`. Opening a PR and pushing a feature branch stay free.
+
+The switch is a marker file, so it works with no server running:
+
+```bash
+pleroma approvals on        # create <data>/approvals.on
+pleroma approvals off       # remove it
+pleroma approvals           # the open requests, each with its ask number and what it will do
+pleroma approve 41 [--conditions ci,reviewed,mergeable|none] [--note T]   # 41 is an ask
+pleroma approve --request 7 | pleroma deny --request 7 [--reason T]       # or name the request
+pleroma revoke 7            # withdraw an approved merge that is still waiting or queued
+```
+
+The rules live under the `approvals` key of `<data>/config.json`. Each `repos` key is an `owner/name` pattern (`*` matches any run of characters, any case); every matching pattern applies, the most specific last:
+
+```json
+{
+  "approvals": {
+    "repos": {
+      "acme/*": {
+        "merge": "approve", "push": "approve", "release": "approve", "comment": "approve", "api": "approve",
+        "conditions": ["ci", "reviewed"],
+        "protected": ["main", "release/*"],
+        "ignore_checks": ["preview-*"],
+        "account": "work-login"
+      },
+      "acme/sandbox": { "comment": "free" }
+    },
+    "deny_tools": ["mcp__github__merge_pull_request"],
+    "poll_s": 60,
+    "allow_ungated_harnesses": false,
+    "requests": true
+  }
+}
+```
+
+- Each action kind (`merge`, `push`, `release`, `comment`, `api`) is `"free"` or `"approve"`. A kind a rule leaves out is `free`, and a repo no pattern matches is all `free`. `release` covers tags; `comment` covers review submissions.
+- `conditions`: what an approved merge waits for, from `ci`, `reviewed` and `mergeable`. The user can change them when approving.
+- `protected`: branch patterns that need approval to push to. `main` and `master` are always protected, and so is the repo's default branch.
+- `ignore_checks`: check names (exact, or with `*`) that the `ci` condition leaves out.
+- `account`: the `gh` login Pleroma must act as for that repo, without a leading `@`.
+- `deny_tools`: tool names (such as `mcp__github__merge_pull_request`) that agents' Claude settings deny. A name Claude Code can't read as one whole rule is left out; `pleroma doctor` lists it.
+- `poll_s`: how often a waiting merge is checked, 15 to 3600 seconds.
+- `allow_ungated_harnesses`: a custom harness can't be gated, so while approvals is on it can't be summoned or spawned unless this is `true`.
+- `requests`: `true` (the default) or `false`. `false` is gate-only mode: the gate still blocks agents, but the request tools aren't listed, the blocked-command messages say the user does the action by hand, the Archon and Familiar role text says the same, and a request that still arrives is refused. `pleroma doctor` shows `on (gate only — requests off)`. Set it with `pleroma approvals requests on|off`, which keeps every other key. Any fail-closed config (one that can't be parsed, or a bad value anywhere, including `requests` itself) has requests off too, so a typo never re-enables them; a gated agent whose approvals marker is gone gets the same by-hand messages.
+
+A mistake in the rules never frees an action. A `config.json` that can't be parsed, or an `approvals` key that isn't valid, makes every action need approval everywhere (`pleroma doctor` says why). A key a rule doesn't know (`"merg"` for `"merge"`) makes all five kinds `approve` for that pattern; a pattern with no `/` (`"acme"`) is read as `"acme/*"`; an `account` with a leading `@` has it stripped; an unknown key directly under `approvals` is ignored. Each of these is a warning in `pleroma doctor`.
+
+Changes reach agents at their next launch: the deny rules and the hook are written into each agent's settings when it starts, so an agent already running keeps the rules it started with. Restart (sleep and wake) an agent to pick up a change.
+
+Approvals is not a security boundary. An agent that writes a script, calls the GitHub API with `curl`, or uses another credential can get past it. The gate stops the ordinary paths and makes going around it obvious in the transcript.
+
 ---
 
 ## 4. Easy Harness Configuration (Copilot CLI, Codex CLI, OpenCode, or Any CLI)

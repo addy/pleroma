@@ -9,6 +9,7 @@ const http = @import("../net/http.zig");
 const rt = @import("../rt.zig");
 const core = @import("../core/core.zig");
 const routing = @import("../core/routing.zig");
+const gh = @import("../approvals/gh.zig");
 
 const testing = std.testing;
 const gpa = testing.allocator;
@@ -194,6 +195,10 @@ const Stub = struct {
     inbox_bodies: std.ArrayList([]const u8) = .empty,
     command_bodies: std.ArrayList([]const u8) = .empty,
     command_status: u16 = 200,
+    /// What /v1/command answers when command_status is 200.
+    command_reply: []const u8 = "{\"ok\":true,\"events\":[],\"names\":{}}",
+    /// What GET /v1/approvals answers.
+    approvals_reply: []const u8 = "{\"ok\":true,\"requests\":[]}",
     /// How long /v1/command thinks before answering.
     command_delay_ms: u32 = 0,
     task: ?std.Io.Future(@typeInfo(@TypeOf(http.Server.serve)).@"fn".return_type.?) = null,
@@ -203,6 +208,7 @@ const Stub = struct {
         s.* = .{ .server = http.Server.init(gpa, .{}) };
         try s.server.route(.POST, "/v1/inbox", inboxH, s);
         try s.server.route(.POST, "/v1/command", commandH, s);
+        try s.server.route(.GET, "/v1/approvals", approvalsH, s);
         s.port = try s.server.listen();
         s.task = try rt.io().concurrent(http.Server.serve, .{&s.server});
     }
@@ -225,11 +231,16 @@ const Stub = struct {
         try res.json(200, "{\"ok\":true,\"mail\":[{\"seq\":7,\"ts\":1,\"from\":\"a\",\"from_name\":\"A\",\"text\":\"one\",\"reply_to\":null},{\"seq\":9,\"ts\":1,\"from\":\"a\",\"from_name\":\"A\",\"text\":\"two\",\"reply_to\":null}]}");
     }
 
+    fn approvalsH(ctx: ?*anyopaque, _: std.mem.Allocator, _: *const http.Request, res: *http.Response) anyerror!void {
+        const s: *Stub = @ptrCast(@alignCast(ctx.?));
+        try res.json(200, s.approvals_reply);
+    }
+
     fn commandH(ctx: ?*anyopaque, _: std.mem.Allocator, req: *const http.Request, res: *http.Response) anyerror!void {
         const s: *Stub = @ptrCast(@alignCast(ctx.?));
         try s.command_bodies.append(gpa, try gpa.dupe(u8, req.body));
         if (s.command_delay_ms > 0) try rt.io().sleep(.fromMilliseconds(s.command_delay_ms), .awake);
-        if (s.command_status == 200) return res.json(200, "{\"ok\":true,\"events\":[],\"names\":{}}");
+        if (s.command_status == 200) return res.json(200, s.command_reply);
         return res.json(s.command_status, "{\"ok\":false,\"code\":\"bad_input\",\"message\":\"no\"}");
     }
 };
@@ -694,4 +705,110 @@ test "waking Horos says when it created him" {
     try ts.ok(.user, .{ .sleep_aeon = .{ .aeon = "horos" } });
     ts.hub.drain();
     try expectOk("Waking Horos.", try ops.wakeAeon(&user, a, "Horos"));
+}
+
+const free_reply = "{\"ok\":true,\"events\":[{\"seq\":41,\"ev\":{\"approval_requested\":{\"rule\":\"free\"}}}],\"names\":{}}";
+const approve_reply = "{\"ok\":true,\"events\":[{\"seq\":42,\"ev\":{\"approval_requested\":{\"rule\":\"approve\"}}}],\"names\":{}}";
+
+test "a request sends its action and says what happens next" {
+    var stub: Stub = undefined;
+    try stub.start();
+    defer stub.stop();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const c: client_mod.Client = .{ .port = stub.port, .identity = .{ .agent = .{ .id = "sabaoth", .token = "t" } } };
+
+    const action: gh.Action = .{ .comment = .{ .repo = "acme/widgets", .number = 12, .body = "Fixed in 3f2a9c1.\n", .reply_to = 77 } };
+    stub.command_reply = free_reply;
+    try expectOk("Pleroma is running it now; the result comes by mail (request 41).", try ops.request(&c, a, action));
+    stub.command_reply = approve_reply;
+    try expectOk("Asked the user to approve (request 42). Keep working; the result comes by mail. Don't try it another way.", try ops.request(&c, a, action));
+
+    const want_action = try std.json.Stringify.valueAlloc(a, try gh.actionJson(a, action), .{});
+    const body = stub.command_bodies.items[0];
+    try testing.expect(std.mem.startsWith(u8, body, "{\"command\":{\"approval_request\":{\"kind\":\"comment\",\"repo\":\"acme/widgets\","));
+    try testing.expect(std.mem.indexOf(u8, body, try std.fmt.allocPrint(a, "\"action\":{s}", .{want_action})) != null);
+    // The preflight-owned fields are not the client's to set.
+    for ([_][]const u8{ "\"rule\"", "\"login\"", "\"head\"", "\"refused\"" }) |k| try testing.expect(std.mem.indexOf(u8, body, k) == null);
+
+    // A push has no repo argument: its remote says which.
+    _ = try ops.request(&c, a, .{ .push = .{ .cwd = "C:\\w", .branch = "feature" } });
+    try testing.expect(std.mem.indexOf(u8, lastBody(&stub), "\"kind\":\"push\",\"repo\":\"\"") != null);
+
+    // A refusal is the refusal; a reply with no request in it isn't understood.
+    stub.command_status = 400;
+    const refused = try ops.request(&c, a, action);
+    try testing.expectEqualStrings("no", refused.refused);
+    stub.command_status = 200;
+    stub.command_reply = "{\"ok\":true,\"events\":[]}";
+    try testing.expect((try ops.request(&c, a, action)) == .refused);
+}
+
+test "a request waits out preflight's gh calls" {
+    var stub: Stub = undefined;
+    try stub.start();
+    defer stub.stop();
+    stub.command_delay_ms = 300;
+    stub.command_reply = free_reply;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const c: client_mod.Client = .{ .port = stub.port, .timeout_ms = 50, .identity = .{ .agent = .{ .id = "sabaoth", .token = "t" } } };
+    try testing.expect((try ops.request(&c, a, .{ .tag = .{ .cwd = "C:\\w", .tag = "v1.0.0" } })) == .ok);
+    // Withdrawing is quick, so it keeps the client's timeout.
+    try testing.expect((try ops.withdraw(&c, a, 41)) == .unreachable_server);
+}
+
+test "withdraw sends the request's number" {
+    var stub: Stub = undefined;
+    try stub.start();
+    defer stub.stop();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const c: client_mod.Client = .{ .port = stub.port, .identity = .{ .agent = .{ .id = "sabaoth", .token = "t" } } };
+    try expectOk("Withdrew request 41.", try ops.withdraw(&c, a, 41));
+    try testing.expectEqualStrings("{\"command\":{\"approval_withdraw\":{\"request\":41}}}", lastBody(&stub));
+}
+
+const two_requests =
+    \\{"ok":true,"requests":[
+    \\{"seq":41,"archon":"sabaoth","archon_name":"Sabaoth","kind":"merge","repo":"acme/widgets","summary":"Merge acme/widgets #12 · squash","status":"waiting","head":"3f2a9c1","conditions":["ci"],"ask":40,"detail":"CI pending","login":"work-login"},
+    \\{"seq":43,"archon":"sabaoth","archon_name":"Sabaoth","kind":"comment","repo":"acme/widgets","summary":"Comment on acme/widgets #12","status":"pending","head":null,"conditions":[],"ask":44,"detail":null,"login":null}
+    \\]}
+;
+
+test "requests lists them, and the user's list says whose" {
+    var stub: Stub = undefined;
+    try stub.start();
+    defer stub.stop();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const c: client_mod.Client = .{ .port = stub.port, .identity = .{ .agent = .{ .id = "sabaoth", .token = "t" } } };
+
+    try expectOk("No requests.", try ops.requests(&c, a, false));
+    stub.approvals_reply = two_requests;
+    try expectOk("request 41 · waiting · Merge acme/widgets #12 · squash (CI pending)\nrequest 43 · pending · Comment on acme/widgets #12", try ops.requests(&c, a, false));
+    try expectOk("request 41 · ask 40 · Sabaoth · waiting · Merge acme/widgets #12 · squash (CI pending)\nrequest 43 · ask 44 · Sabaoth · pending · Comment on acme/widgets #12", try ops.requests(&c, a, true));
+}
+
+test "open_requests keeps what is still open" {
+    var stub: Stub = undefined;
+    try stub.start();
+    defer stub.stop();
+    stub.approvals_reply =
+        \\{"ok":true,"requests":[
+        \\{"seq":41,"archon":"sabaoth","archon_name":"Sabaoth","kind":"merge","repo":"acme/widgets","summary":"Merge","status":"done","head":null,"conditions":[],"ask":40,"detail":null,"login":null},
+        \\{"seq":43,"archon":"sabaoth","archon_name":"Sabaoth","kind":"comment","repo":"acme/widgets","summary":"Comment","status":"waiting","head":null,"conditions":[],"ask":44,"detail":null,"login":null}
+        \\]}
+    ;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const c: client_mod.Client = .{ .port = stub.port, .identity = .{ .user = "a" } };
+    try expectOk("request 43 · ask 44 · Sabaoth · waiting · Comment", try ops.openRequests(&c, a));
+    stub.approvals_reply = "{\"ok\":true,\"requests\":[]}";
+    try expectOk("No open requests.", try ops.openRequests(&c, a));
 }

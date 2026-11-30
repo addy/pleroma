@@ -3,6 +3,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testkit = @import("../server/testkit.zig");
+const http = @import("../net/http.zig");
+const rt = @import("../rt.zig");
+const cli = @import("cli.zig");
 
 const testing = std.testing;
 const gpa = testing.allocator;
@@ -407,4 +410,221 @@ test "an Aeon from the CLI: sleep, wake, status and asks" {
     try testing.expectEqual(@as(u8, 0), asks.code);
     try expectHas(asks.out, " \u{00B7} Horos (Aeon) \u{00B7} prompt: Horos is stuck at a question prompt");
     try testing.expect(std.mem.find(u8, asks.out, "Archon") == null);
+}
+
+/// A server that records each command body and answers it with an empty success.
+const Recorder = struct {
+    server: http.Server,
+    bodies: std.ArrayList([]const u8) = .empty,
+    task: ?std.Io.Future(@typeInfo(@TypeOf(http.Server.serve)).@"fn".return_type.?) = null,
+    port: u16 = 0,
+
+    fn start(s: *Recorder) !void {
+        s.* = .{ .server = http.Server.init(gpa, .{}) };
+        try s.server.route(.POST, "/v1/command", commandH, s);
+        try s.server.route(.GET, "/v1/approvals", approvalsH, s);
+        try s.server.route(.GET, "/v1/asks", asksH, s);
+        s.port = try s.server.listen();
+        s.task = try rt.io().concurrent(http.Server.serve, .{&s.server});
+    }
+
+    fn stop(s: *Recorder) void {
+        if (s.task) |*t| {
+            s.server.stop();
+            t.await(rt.io()) catch {};
+        }
+        s.server.deinit();
+        for (s.bodies.items) |b| gpa.free(b);
+        s.bodies.deinit(gpa);
+    }
+
+    fn commandH(ctx: ?*anyopaque, _: std.mem.Allocator, req: *const http.Request, res: *http.Response) anyerror!void {
+        const s: *Recorder = @ptrCast(@alignCast(ctx.?));
+        try s.bodies.append(gpa, try gpa.dupe(u8, req.body));
+        try res.json(200, "{\"ok\":true,\"events\":[],\"names\":{}}");
+    }
+
+    fn approvalsH(_: ?*anyopaque, _: std.mem.Allocator, _: *const http.Request, res: *http.Response) anyerror!void {
+        try res.json(200, "{\"ok\":true,\"requests\":[{\"seq\":41,\"archon\":\"sabaoth\",\"archon_name\":\"Sabaoth\",\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"summary\":\"Merge acme/widgets #12\",\"display\":\"Merge acme/widgets #12\\n  squash\",\"status\":\"pending\",\"head\":null,\"conditions\":[],\"ask\":40,\"detail\":\"CI pending\",\"login\":null},{\"seq\":30,\"archon\":\"sabaoth\",\"archon_name\":\"Sabaoth\",\"kind\":\"push\",\"repo\":\"acme/widgets\",\"summary\":\"Push\",\"status\":\"done\",\"head\":null,\"conditions\":[],\"ask\":null,\"detail\":null,\"login\":null}]}");
+    }
+
+    fn asksH(_: ?*anyopaque, _: std.mem.Allocator, _: *const http.Request, res: *http.Response) anyerror!void {
+        try res.json(200, "{\"ok\":true,\"asks\":[{\"seq\":40,\"archon\":\"sabaoth\",\"archon_name\":\"Sabaoth\",\"agent\":\"sabaoth\",\"agent_name\":\"Sabaoth\",\"kind\":\"approval\",\"text\":\"Merge acme/widgets #12\",\"choices\":[],\"request\":41},{\"seq\":44,\"archon\":\"sabaoth\",\"archon_name\":\"Sabaoth\",\"agent\":\"sabaoth\",\"agent_name\":\"Sabaoth\",\"kind\":\"question\",\"text\":\"Which store?\",\"choices\":[]}]}");
+    }
+};
+
+/// Points the data folder's server.json at port, as pleroma up would.
+fn pointAt(arena: std.mem.Allocator, d: *testkit.ExeDir, port: u16) !void {
+    const text = try std.fmt.allocPrint(arena, "{{\"port\":{d},\"pid\":1,\"admin_token\":\"a\",\"version\":\"0.0.0\",\"started_ms\":1}}", .{port});
+    try d.tmp.dir.writeFile(testing.io, .{ .sub_path = "data/server.json", .data = text });
+}
+
+test "approve, deny and revoke send their commands" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rec: Recorder = undefined;
+    try rec.start();
+    defer rec.stop();
+    try pointAt(arena, &d, rec.port);
+
+    const cases = [_]struct { args: []const []const u8, want: []const u8, out: []const u8 }{
+        .{ .args = &.{ "approve", "41" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":true}}}", .out = "Approved ask 41.\n" },
+        .{ .args = &.{ "approve", "41", "--conditions", "ci,mergeable" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":true,\"conditions\":[\"ci\",\"mergeable\"]}}}", .out = "Approved ask 41.\n" },
+        .{ .args = &.{ "approve", "41", "--conditions", "none", "--note", "ship it" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":true,\"conditions\":[],\"note\":\"ship it\"}}}", .out = "Approved ask 41.\n" },
+        // A blank note or reason is left out: core refuses one.
+        .{ .args = &.{ "approve", "41", "--note", "" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":true}}}", .out = "Approved ask 41.\n" },
+        .{ .args = &.{ "deny", "41" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":false}}}", .out = "Denied ask 41.\n" },
+        .{ .args = &.{ "deny", "41", "--reason", "wrong branch" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":false,\"reason\":\"wrong branch\"}}}", .out = "Denied ask 41.\n" },
+        .{ .args = &.{ "deny", "41", "--reason", "" }, .want = "{\"command\":{\"approval_decide\":{\"ask\":41,\"approve\":false}}}", .out = "Denied ask 41.\n" },
+        .{ .args = &.{ "approve", "--request", "41" }, .want = "{\"command\":{\"approval_decide\":{\"request\":41,\"approve\":true}}}", .out = "Approved request 41.\n" },
+        .{ .args = &.{ "deny", "--request", "41", "--reason", "no" }, .want = "{\"command\":{\"approval_decide\":{\"request\":41,\"approve\":false,\"reason\":\"no\"}}}", .out = "Denied request 41.\n" },
+        .{ .args = &.{ "revoke", "--request", "43" }, .want = "{\"command\":{\"approval_withdraw\":{\"request\":43}}}", .out = "Revoked request 43.\n" },
+        .{ .args = &.{ "revoke", "43" }, .want = "{\"command\":{\"approval_withdraw\":{\"request\":43}}}", .out = "Revoked request 43.\n" },
+    };
+    for (cases, 0..) |c, i| {
+        const r = try testkit.runExe(arena, &d, c.args, .{});
+        try testing.expectEqual(@as(u8, 0), r.code);
+        try testing.expectEqualStrings(c.out, r.out);
+        try testing.expectEqual(i + 1, rec.bodies.items.len);
+        try testing.expectEqualStrings(c.want, rec.bodies.items[i]);
+    }
+}
+
+test "the agent usage text doesn't list approvals" {
+    const at = std.mem.find(u8, cli.usage, "agent mirrors").?;
+    try testing.expect(std.mem.find(u8, cli.usage[at..], "approvals") == null);
+    // The user's own lines still do.
+    try testing.expect(std.mem.find(u8, cli.usage[0..at], "approvals [on|off]") != null);
+}
+
+test "approve and deny check their arguments before the server is looked for" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const bad = [_][]const []const u8{
+        &.{ "approve", "41", "--conditions", "ci,bogus" },
+        &.{ "approve", "41", "--conditions", "" },
+        &.{ "approve", "soon" },
+        &.{ "approve" },
+        &.{ "approve", "41", "--reason", "x" },
+        &.{ "deny", "41", "--conditions", "ci" },
+        &.{ "revoke" },
+        &.{ "revoke", "x" },
+        &.{ "approve", "41", "--request", "41" },
+        &.{ "approve", "--request", "x" },
+        &.{ "deny", "--request" },
+    };
+    for (bad) |args| {
+        const r = try testkit.runExe(arena, &d, args, .{});
+        try testing.expectEqual(@as(u8, 2), r.code);
+        try expectHas(r.err, "usage:");
+    }
+}
+
+test "approvals lists the open requests" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rec: Recorder = undefined;
+    try rec.start();
+    defer rec.stop();
+    try pointAt(arena, &d, rec.port);
+    const r = try testkit.runExe(arena, &d, &.{"approvals"}, .{});
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try testing.expectEqualStrings("request 41 \u{00B7} ask 40 \u{00B7} Sabaoth \u{00B7} pending \u{00B7} Merge acme/widgets #12 (CI pending)\n    Merge acme/widgets #12\n      squash\n", r.out);
+}
+
+test "asks shows what each approval ask is about" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rec: Recorder = undefined;
+    try rec.start();
+    defer rec.stop();
+    try pointAt(arena, &d, rec.port);
+    const r = try testkit.runExe(arena, &d, &.{"asks"}, .{});
+    try testing.expectEqual(@as(u8, 0), r.code);
+    try expectHas(r.out, "ask 40 \u{00B7} Sabaoth \u{00B7} approval: Merge acme/widgets #12\n    Merge acme/widgets #12\n      squash\n");
+    try expectHas(r.out, "ask 44 \u{00B7} Sabaoth \u{00B7} question: Which store?");
+}
+
+test "approvals on and off write the marker with no server running" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try testing.expect(!d.exists("data/approvals.on"));
+    const on = try testkit.runExe(arena, &d, &.{ "approvals", "on" }, .{});
+    try testing.expectEqual(@as(u8, 0), on.code);
+    try testing.expectEqualStrings("Approvals is on. Agents pick it up when they next launch or wake: sleep and wake running ones.\n", on.out);
+    try testing.expect(d.exists("data/approvals.on"));
+
+    const off = try testkit.runExe(arena, &d, &.{ "approvals", "off" }, .{});
+    try testing.expectEqual(@as(u8, 0), off.code);
+    try testing.expectEqualStrings("Approvals is off. Agents pick it up when they next launch or wake: sleep and wake running ones.\n", off.out);
+    try testing.expect(!d.exists("data/approvals.on"));
+    // Off again is not an error.
+    try testing.expectEqual(@as(u8, 0), (try testkit.runExe(arena, &d, &.{ "approvals", "off" }, .{})).code);
+
+    const bad = try testkit.runExe(arena, &d, &.{ "approvals", "maybe" }, .{});
+    try testing.expectEqual(@as(u8, 2), bad.code);
+}
+
+test "an agent doesn't turn approvals on or off" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const r = try testkit.runExe(arena, &d, &.{ "approvals", "on" }, .{ .env = &.{ .{ "PLEROMA_AGENT", "sabaoth" }, .{ "PLEROMA_TOKEN", "t" } } });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try expectHas(r.err, "Only the user turns approvals on or off.");
+    try testing.expect(!d.exists("data/approvals.on"));
+}
+
+test "approvals requests off and on write the key and keep the others" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var d = try testkit.ExeDir.init();
+    defer d.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try d.tmp.dir.writeFile(testing.io, .{ .sub_path = "data/config.json", .data = "{\"api_billing\":{\"enabled\":true},\"approvals\":{\"poll_s\":30}}" });
+
+    const off = try testkit.runExe(arena, &d, &.{ "approvals", "requests", "off" }, .{});
+    try testing.expectEqual(@as(u8, 0), off.code);
+    try testing.expectEqualStrings("Requests are off: agents are blocked from gated actions and you do them by hand. Agents pick this up at their next launch or wake.\n", off.out);
+    var cfg = try d.read(arena, "data/config.json");
+    try expectHas(cfg, "\"requests\": false");
+    try expectHas(cfg, "api_billing");
+    try expectHas(cfg, "\"poll_s\": 30");
+
+    const on = try testkit.runExe(arena, &d, &.{ "approvals", "requests", "on" }, .{});
+    try testing.expectEqual(@as(u8, 0), on.code);
+    try expectHas(on.out, "Requests are on");
+    cfg = try d.read(arena, "data/config.json");
+    try expectHas(cfg, "\"requests\": true");
+
+    try testing.expectEqual(@as(u8, 2), (try testkit.runExe(arena, &d, &.{ "approvals", "requests", "maybe" }, .{})).code);
+    const agent = try testkit.runExe(arena, &d, &.{ "approvals", "requests", "off" }, .{ .env = &.{ .{ "PLEROMA_AGENT", "sabaoth" }, .{ "PLEROMA_TOKEN", "t" } } });
+    try testing.expectEqual(@as(u8, 1), agent.code);
+    try expectHas(agent.err, "Only the user");
+    try expectHas(try d.read(arena, "data/config.json"), "\"requests\": true");
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { age, clock, engineOf, fit, plural, toneOf, tzOffset } from "./format";
+import { age, clock, engineOf, fit, plural, toneOf, tzOffset, visible } from "./format";
 import { T0 } from "../dev/fixtures";
 
 describe("age", () => {
@@ -75,4 +75,15 @@ test("engineOf", () => {
   expect(engineOf("claude")).toBe("claude");
   expect(engineOf(undefined)).toBe("claude");
   expect(engineOf("codex")).toBe("claude");
+});
+
+test("visible shows what a plain view would hide", () => {
+  expect(visible("a\tb")).toBe("a⇥b");
+  expect(visible("line\r")).toBe("line␍");
+  expect(visible("z\u{200B}w")).toBe("z\\u{200B}w");
+  expect(visible("\u{202E}evil\u{2069}")).toBe("\\u{202E}evil\\u{2069}");
+  expect(visible("\u{FEFF}x\u{2060}")).toBe("\\u{FEFF}x\\u{2060}");
+  expect(visible("a\x00b\x7f")).toBe("a\\u{0}b\\u{7F}");
+  expect(visible("    indented  ")).toBe("    indented  ");
+  expect(visible("plain text, ünï, 日本")).toBe("plain text, ünï, 日本");
 });

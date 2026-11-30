@@ -10,6 +10,9 @@ const brief = @import("brief.zig");
 const store = @import("../server/store.zig");
 const billing_config = @import("../billing/config.zig");
 const billing_roles = @import("../billing/roles.zig");
+const approvals_config = @import("../approvals/config.zig");
+const approvals_roles = @import("../approvals/roles.zig");
+const log = @import("../log.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -44,22 +47,58 @@ fn same(io: std.Io, dir: Dir, sub_path: []const u8, bytes: []const u8) !bool {
 /// adapters\claude\{archon,familiar,familiar-api,aeon}-settings.json, adapters\claude\mcp.json, adapters\roles\{archon,familiar}.md
 /// and adapters\roles\aeon-<id>.md for each Aeon, under data. The settings name shared as an additional directory.
 /// archon.md carries the API section while the billing module is on (Ruling 29); the Launcher calls this before
-/// every launch, so a change of the switch reaches the next Archon launch or wake.
+/// every launch, so a change of the switch reaches the next Archon launch or wake. While approvals is on, every
+/// settings file carries the gate (the deny rules and the fail-closed Bash hook), and archon.md (after the API
+/// section) and familiar.md carry their GitHub lines.
 pub fn writeAdapters(arena: Allocator, io: std.Io, data: []const u8, shared: []const u8, exe: []const u8) !void {
+    return writeAdaptersWith(arena, io, data, shared, exe, .{});
+}
+
+/// writeAdapters, logging each deny_tools entry it leaves out of the settings.
+pub fn writeAdaptersWith(arena: Allocator, io: std.Io, data: []const u8, shared: []const u8, exe: []const u8, logger: log.Log) !void {
     var dir = try Dir.cwd().createDirPathOpen(io, data, .{});
     defer dir.close(io);
-    _ = try writeIfChanged(io, dir, "adapters/claude/archon-settings.json", try configs.claudeSettings(arena, .archon, exe, shared));
-    _ = try writeIfChanged(io, dir, "adapters/claude/familiar-settings.json", try configs.claudeSettings(arena, .familiar, exe, shared));
-    _ = try writeIfChanged(io, dir, "adapters/claude/familiar-api-settings.json", try configs.claudeApiSettings(arena, exe, shared));
-    _ = try writeIfChanged(io, dir, "adapters/claude/aeon-settings.json", try configs.claudeSettings(arena, .aeon, exe, shared));
+    const approvals = approvals_config.load(arena, io, data);
+    const gate = try gateOf(arena, data, approvals, logger);
+    _ = try writeIfChanged(io, dir, "adapters/claude/archon-settings.json", try configs.claudeSettingsWith(arena, .archon, exe, shared, &.{}, gate));
+    _ = try writeIfChanged(io, dir, "adapters/claude/familiar-settings.json", try configs.claudeSettingsWith(arena, .familiar, exe, shared, &.{}, gate));
+    _ = try writeIfChanged(io, dir, "adapters/claude/familiar-api-settings.json", try configs.claudeApiSettings(arena, exe, shared, gate));
+    _ = try writeIfChanged(io, dir, "adapters/claude/aeon-settings.json", try configs.claudeSettingsWith(arena, .aeon, exe, shared, &.{}, gate));
     _ = try writeIfChanged(io, dir, "adapters/claude/mcp.json", try configs.claudeMcp(arena, exe));
     const api_on = billing_config.load(arena, io, rt.env(), data).enabled;
-    _ = try writeIfChanged(io, dir, "adapters/roles/archon.md", if (api_on) roles.archon ++ "\n" ++ billing_roles.archon_lines else roles.archon);
-    _ = try writeIfChanged(io, dir, "adapters/roles/familiar.md", roles.familiar);
+    var archon: []const u8 = roles.archon;
+    if (api_on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", billing_roles.archon_lines });
+    if (approvals.on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", if (approvals.requests) approvals_roles.archon_approvals else approvals_roles.archon_gate_only });
+    _ = try writeIfChanged(io, dir, "adapters/roles/archon.md", archon);
+    _ = try writeIfChanged(io, dir, "adapters/roles/familiar.md", if (!approvals.on) roles.familiar else if (approvals.requests) roles.familiar ++ approvals_roles.familiar_approvals else roles.familiar ++ approvals_roles.familiar_gate_only);
     for (roles.aeon_roles) |role| {
         const sub = try std.fmt.allocPrint(arena, "adapters/roles/aeon-{s}.md", .{role.id});
         _ = try writeIfChanged(io, dir, sub, role.text);
     }
+}
+
+/// The approvals gate for Claude settings under data: null while approvals is off.
+pub fn approvalsGate(arena: Allocator, io: std.Io, data: []const u8) !?configs.Gate {
+    return gateOf(arena, data, approvals_config.load(arena, io, data), .{});
+}
+
+/// While approvals is on, every Claude settings file denies static_deny, the file rules that keep
+/// Claude's file tools off the gate's files under data (configs.gateFileRules: error.UnsafePath,
+/// and no settings written, when data is a path they can't name), and config's deny_tools, those
+/// that are tool names (configs.denyToolName); the rest are logged and left out.
+fn gateOf(arena: Allocator, data: []const u8, cfg: approvals_config.Config, logger: log.Log) !?configs.Gate {
+    if (!cfg.on) return null;
+    var deny: std.ArrayList([]const u8) = .empty;
+    try deny.appendSlice(arena, &configs.static_deny);
+    try deny.appendSlice(arena, try configs.gateFileRules(arena, data));
+    for (cfg.deny_tools) |name| {
+        if (configs.denyToolName(name)) {
+            try deny.append(arena, name);
+        } else {
+            logger.write(.warn, "approvals: deny_tools entry {f} isn't a tool name; agents' settings leave it out", .{std.json.fmt(name, .{})});
+        }
+    }
+    return .{ .deny = deny.items };
 }
 
 /// Writes shared\briefs\<file> and returns its absolute path.

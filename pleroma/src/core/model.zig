@@ -46,7 +46,20 @@ pub const CodexKind = enum {
     }
 };
 pub const OracleMode = enum { cast, lot, seed };
-pub const AskKind = enum { question, prompt, alert };
+pub const AskKind = enum { question, prompt, alert, approval };
+/// Approvals (spec 2026-11-30): what a request does, whether its repo's rule needs the user,
+/// a merge's conditions, and where a request stands.
+pub const ApprovalKind = enum { merge, comment, review, push, release, tag, api };
+pub const ApprovalRule = enum { free, approve };
+pub const Condition = enum { ci, reviewed, mergeable };
+pub const ApprovalStatus = enum { pending, waiting, queued, running, done, failed, denied, withdrawn, cancelled, unknown };
+/// A request still in play: waiting for the user, its conditions, a merge queue, or its run.
+pub fn approvalOpen(s: ApprovalStatus) bool {
+    return switch (s) {
+        .pending, .waiting, .queued, .running => true,
+        else => false,
+    };
+}
 pub const AskClose = enum { answered, cleared, resolved, dismissed, withdrawn };
 pub const LaunchMode = enum { start, @"resume", fresh };
 /// Who pays for a Familiar's turns: the interactive subscription, or the API key.
@@ -85,6 +98,8 @@ pub const Limits = struct {
     /// How long Horos has to take a review he was given (his first prompt) before the tick
     /// retries the launch.
     review_stall_ms: i64 = 90_000,
+    /// Requests an Archon may have open at once: pending, waiting, queued or running.
+    open_requests_per_archon: u32 = 20,
 };
 
 fn trimSep(s: []const u8) []const u8 {

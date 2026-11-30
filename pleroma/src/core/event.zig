@@ -76,7 +76,7 @@ pub const LegacyNoop = struct {};
 /// `instruction` marks a pause or sleep request.
 pub const MailSent = struct { from: []const u8, to: []const u8, text: []const u8, reply_to: ?u64 = null, instruction: bool = false };
 pub const MailRead = struct { agent: []const u8, through: u64 };
-pub const AskOpened = struct { archon: []const u8, agent: []const u8, kind: AskKind, text: []const u8, choices: []const []const u8 = &.{} };
+pub const AskOpened = struct { archon: []const u8, agent: []const u8, kind: AskKind, text: []const u8, choices: []const []const u8 = &.{}, request: ?u64 = null };
 pub const AskClosed = struct { ask: u64, how: AskClose, answer: ?[]const u8 = null };
 pub const CodexAdded = struct { agent: []const u8, archon: []const u8, kind: CodexKind, text: []const u8 };
 pub const LongRunReported = struct { agent: []const u8 };
@@ -136,6 +136,27 @@ pub const ReviewStarted = struct { agent: []const u8, round: u32, aeon: []const 
 /// The Aeon reviewing this Familiar took his first prompt: the review's launch didn't stall.
 pub const ReviewTaken = struct { agent: []const u8, round: u32 };
 
+/// An agent asked to run a gated action. display is what the user sees, action is what runs
+/// (JSON), login is the GitHub login it runs as, head the PR head it was filed against.
+pub const ApprovalRequested = struct {
+    archon: []const u8,
+    requester: []const u8,
+    kind: model.ApprovalKind,
+    repo: []const u8,
+    summary: []const u8,
+    display: []const u8,
+    action: []const u8,
+    rule: model.ApprovalRule,
+    login: ?[]const u8 = null,
+    head: ?[]const u8 = null,
+    conditions: []const model.Condition = &.{},
+};
+/// The user's answer. conditions and note apply to an approval; reason to a denial.
+pub const ApprovalDecided = struct { request: u64, approved: bool, conditions: []const model.Condition = &.{}, note: ?[]const u8 = null, reason: ?[]const u8 = null };
+/// A request moved to a new status. head is the PR head seen at the move.
+/// base: a merge's new base branch, with a move to pending (older logs have none).
+pub const ApprovalMoved = struct { request: u64, to: model.ApprovalStatus, detail: ?[]const u8 = null, head: ?[]const u8 = null, base: ?[]const u8 = null };
+
 pub const Event = union(enum) {
     archon_summoned: ArchonSummoned,
     familiar_spawned: FamiliarSpawned,
@@ -165,6 +186,9 @@ pub const Event = union(enum) {
     review_queued: ReviewQueued,
     review_started: ReviewStarted,
     review_taken: ReviewTaken,
+    approval_requested: ApprovalRequested,
+    approval_decided: ApprovalDecided,
+    approval_moved: ApprovalMoved,
 };
 
 /// `v` has no default, so a line without it fails to decode.

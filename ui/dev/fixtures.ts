@@ -1,4 +1,4 @@
-import type { Archon, Ask, CodexEntry, Familiar, StateView } from "../src/api/types";
+import type { Archon, Ask, CodexEntry, Familiar, Request, StateView } from "../src/api/types";
 
 /** Fixed times, so frames and ages are stable. */
 export const T0 = Date.UTC(2026, 10, 27, 12, 5, 0);
@@ -170,6 +170,45 @@ export function longState(now: number = T0): StateView {
       ], [], { kind: "claude", unread: 2 }),
     ],
     asks: [],
+  };
+}
+
+const MERGE_DISPLAY = [
+  "squash acme/widgets#12 (3f2a9c1) as @work-login",
+  "PR state: open, head 3f2a9c1",
+  "Checks: 5 total, 2 pending, 0 failed",
+  "Review: none, 0 approvals, 0 requesting changes",
+  "Mergeable: yes (clean)",
+  "",
+  "Retry uploads on 502 (+84 -12)",
+].join("\n");
+
+export function mergeRequest(over: Partial<Request> = {}): Request {
+  return {
+    seq: 7, archon: "sabaoth", archon_name: "Sabaoth", kind: "merge", repo: "acme/widgets", summary: "squash acme/widgets#12 (3f2a9c1) as @work-login",
+    display: MERGE_DISPLAY, status: "pending", head: "3f2a9c1", conditions: ["ci", "reviewed", "mergeable"], ask: 60, detail: null, login: "work-login", note: null, number: 12, ...over,
+  };
+}
+
+/** sketchState with an approval ask (60), its only ask, for a pending merge request (7). */
+export function approvalState(now: number = T0): StateView {
+  const s = sketchState(now);
+  return {
+    ...s, seq: s.seq + 1,
+    asks: [{ seq: 60, ts: now - MIN, archon: "sabaoth", archon_name: "Sabaoth", agent: "sabaoth", agent_name: "Sabaoth", kind: "approval", text: "squash acme/widgets#12 (3f2a9c1) as @work-login", choices: [], request: 7 }],
+    requests: [mergeRequest()],
+  };
+}
+
+/** sketchState plus an approved merge waiting on CI and review, and another in the merge queue. */
+export function approvedState(now: number = T0): StateView {
+  const s = sketchState(now);
+  return {
+    ...s, seq: s.seq + 1,
+    requests: [
+      mergeRequest({ seq: 8, status: "waiting", conditions: ["ci", "reviewed"], ask: null }),
+      mergeRequest({ seq: 9, status: "queued", summary: "squash acme/widgets#15 (aa11bb2) as @work-login", archon: "iao", archon_name: "Iao", ask: null, number: 15 }),
+    ],
   };
 }
 

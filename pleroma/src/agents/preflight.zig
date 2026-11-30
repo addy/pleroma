@@ -2,7 +2,8 @@
 //! trusts the folder and that a brief file reads and isn't in Pleroma's data folder
 //! (outside shared), makes paths canonical, and turns a resume or wake with no
 //! transcript into a fresh one. It also takes the folder fingerprint a verdict or a
-//! resubmit carries, which never refuses.
+//! resubmit carries, which never refuses, and fills in an Archon's approval request:
+//! its rule, login, head, summary and display, from the action, gh and git.
 //! "Reference: preflight" in the P4 plan. A path problem is a refusal, never an error.
 
 const std = @import("std");
@@ -23,6 +24,10 @@ const files = @import("files.zig");
 const billing = @import("../billing/module.zig");
 const apikey = @import("../billing/apikey.zig");
 const money = @import("../billing/money.zig");
+const approvals = @import("../approvals/config.zig");
+const gh = @import("../approvals/gh.zig");
+const approval_runner = @import("../approvals/runner.zig");
+const run_mod = @import("../rex/run.zig");
 
 const Allocator = std.mem.Allocator;
 const Hub = hub_mod.Hub;
@@ -61,6 +66,14 @@ const skill_msg = "The {s} skill isn't installed in {s}. Archons start with /{s}
 const aeon_trust_msg = "Claude Code hasn't trusted {s} yet. Open Claude Code there once and accept the trust prompt, then run pleroma wake {s} again.";
 const api_off_msg = "API billing is off on this machine. The user can turn it on with pleroma api-billing on.";
 const no_key_msg = "no API key; the user can put one in {s}";
+const approvals_off_msg = "Approvals is off.";
+const requests_off_msg = "Requests are off on this machine: the user does GitHub actions by hand.";
+const approvals_no_git_msg = "Approvals needs git and gh, and serve has no git: set PLEROMA_GIT to git.exe's path.";
+const ungated_msg = "Approvals is on and {s} can't be gated.";
+const bad_action_msg = "action: a repo, branch, tag, remote, sha, method, path or field name isn't valid.";
+const api_merge_msg = "action: that API call merges; ask with pleroma_merge, which pins the head the user approves.";
+/// The commits a push's dialog names one by one.
+const max_listed = 20;
 
 /// What ensureAeonHome found: the home's real path, trusted or not, or why it can't be made. Each
 /// caller words `untrusted` for its own reader.
@@ -110,6 +123,7 @@ pub const Preflight = struct {
                 // Only this check sets it: a client's is dropped.
                 cmd.@"resume".api_unavailable = null;
                 const t = (try target(arena, hub, caller, .{ .familiar = r.familiar })) orelse return null;
+                if (try self.gateHarness(arena, t)) |refusal| return refusal;
                 // An API Familiar resumes on the API only with a key, fresh or not. The move by
                 // hand needs no key, with the module on or off.
                 if (t.billing == .api and r.billing == null and !apikey.keyPresent(rt.io(), self.data)) {
@@ -121,13 +135,15 @@ pub const Preflight = struct {
             },
             .wake_aeon => return self.wakeAeon(arena, hub, caller, cmd),
             .wake => |w| {
-                if (w.fresh) return null;
                 const t = (try target(arena, hub, caller, .{ .archon = w.archon })) orelse return null;
+                if (try self.gateHarness(arena, t)) |refusal| return refusal;
+                if (w.fresh) return null;
                 if (!self.hasTranscript(arena, t)) cmd.wake.fresh = true;
                 return null;
             },
             .verdict => return self.verdict(arena, hub, caller, cmd),
             .done => return self.done(arena, hub, caller, cmd),
+            .approval_request => return self.approvalRequest(arena, hub, caller, cmd),
             else => return null,
         }
     }
@@ -196,6 +212,186 @@ pub const Preflight = struct {
         };
         self.logger.write(.info, "preflight: fingerprint of {s} took {d} ms", .{ cwd, nowMs() - t0 });
         return fp;
+    }
+
+    /// An Archon's gated GitHub action. Preflight owns its rule, login, head, conditions,
+    /// summary, display and refused: a caller's are dropped. kind and repo follow the action
+    /// (a push's or tag's repo is where its remote pushes, an API call's the one its path
+    /// names), so a request can't name a freer kind or repo than the one that runs. The action
+    /// is stored as it was read, and what it is pinned to is read here, never taken from the
+    /// caller: a merge's base, a push's commit (its local branch's, now) and full lease, a
+    /// release's target commit, and a push's or tag's push url. gh reads (a PR, a commit) act as
+    /// the repo's pinned account, through its token, never as gh's active account. An API call
+    /// outside repos/ is the GitHub API's: no repo's rule or account applies, and gh's own login
+    /// acts. An API call that merges is refused (only pleroma_merge pins the approved head), and
+    /// one that writes a comment, a review or a release takes the stricter of the api rule and
+    /// that kind's. A bad action is refused before anything runs; a gh or git failure goes in
+    /// refused, with the first line of its stderr, for core to give. A caller that isn't an
+    /// Archon is left to core's refusal, and nothing runs. gh and git run through git's runner,
+    /// outside any hub.query.
+    fn approvalRequest(self: *Preflight, arena: Allocator, hub: *Hub, caller: routing.Caller, cmd: *core.Command) !?Refusal {
+        const req = &cmd.approval_request;
+        core.clearPreflightOwned(req);
+        const cfg = approvals.load(arena, rt.io(), self.data);
+        if (!cfg.on) {
+            req.refused = approvals_off_msg;
+            return null;
+        }
+        if (!cfg.requests) {
+            req.refused = requests_off_msg;
+            return null;
+        }
+        const me = switch (caller) {
+            .agent => |id| id,
+            else => return null,
+        };
+        const is_archon = try hub.query(bool, arena, me, struct {
+            fn run(id: []const u8, _: Allocator, st: *const state_mod.State) anyerror!bool {
+                const agent = st.get(id) orelse return false;
+                return agent.role == .archon;
+            }
+        }.run);
+        if (!is_archon) return null;
+
+        var action = gh.parseAction(arena, req.action) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{ .code = .bad_input, .message = try std.fmt.allocPrint(arena, "action: it isn't a valid action ({t}).", .{err}) },
+        };
+        // An API call outside repos/<owner>/<name> may reach any repo: it always needs the user.
+        var any_repo = false;
+        var endpoint: gh.ApiEndpoint = .other;
+        switch (action) {
+            .api => |*p| {
+                // A percent-encoding could hide a ".." from validateAction.
+                if (std.mem.findScalar(u8, p.path, '%') != null) return bad(.bad_input, "action: an API path can't hold a %; write it out plainly.");
+                // Nor a '#', which could cut the path short once it is a URL.
+                if (std.mem.findScalar(u8, p.path, '#') != null) return bad(.bad_input, "action: an API path can't hold a #; write it out plainly.");
+                endpoint = gh.apiEndpoint(p.method, p.path, p.fields);
+                if (endpoint == .merge) return bad(.bad_input, api_merge_msg);
+                if (gh.apiPathRepo(p.path)) |named| p.repo = named else any_repo = true;
+            },
+            // What these are pinned to is preflight's to read: a caller's is dropped.
+            .merge => |*m| m.base = null,
+            .push => |*p| {
+                p.url = null;
+                p.sha = null;
+            },
+            .tag => |*t| t.url = null,
+            .release => |*r| r.target_ref = null,
+            else => {},
+        }
+        gh.validateAction(action) catch return bad(.bad_input, bad_action_msg);
+        switch (action) {
+            // git -C runs from serve's folder: a relative one would mean another repo.
+            .push => |p| if (!std.fs.path.isAbsolute(p.cwd)) return bad(.bad_input, "action: cwd must be an absolute path."),
+            .tag => |t| if (!std.fs.path.isAbsolute(t.cwd)) return bad(.bad_input, "action: cwd must be an absolute path."),
+            else => {},
+        }
+
+        const git = self.git orelse return refusedWith(arena, req, approvals_no_git_msg);
+        const gh_exe = try paths.ghPath(arena, rt.io(), self.envMap());
+        var why: []const u8 = "";
+        // The repo the action lands in; a push's or tag's is where its remote pushes, read now.
+        var push_url: ?[]const u8 = null;
+        const repo: []const u8 = switch (action) {
+            .merge => |m| m.repo,
+            .comment => |c| c.repo,
+            .review => |r| r.repo,
+            .release => |r| r.repo,
+            // Not one repo's: no repo's rule or account applies.
+            .api => |p| if (any_repo) "the GitHub API" else p.repo,
+            inline .push, .tag => |p| blk: {
+                const found = (try remoteRepo(arena, git, p.cwd, p.remote, &why)) orelse return refusedWith(arena, req, why);
+                push_url = found.url;
+                break :blk found.repo;
+            },
+        };
+        const kind = std.meta.activeTag(action);
+        const rules = try approvals.resolve(arena, cfg, repo);
+        const account = if (any_repo) null else rules.account;
+        // A PR or a commit is read as the account that will act: a pinned one through its own
+        // token, so gh's active account never answers for it.
+        var pin_env: ?*std.process.Environ.Map = null;
+        defer if (pin_env) |e| approval_runner.forgetToken(e);
+        if (account) |acct| if (kind == .merge or kind == .release) {
+            if (!approval_runner.validLogin(acct)) return refusedWith(arena, req, try std.fmt.allocPrint(arena, "the pinned account \"{s}\" isn't a GitHub login", .{acct}));
+            switch (approval_runner.accountEnv(arena, git.runner, gh_exe, self.envMap(), acct, git.timeout_ms)) {
+                .env => |e| pin_env = e,
+                .failed => |w| return refusedWith(arena, req, w),
+            }
+        };
+        var snap: ?gh.Snapshot = null;
+        var head: ?[]const u8 = null;
+        // Lines the dialog shows after displayText's: what a push sends, the commit a tag is at.
+        var extra: []const u8 = "";
+        switch (action) {
+            .merge => |*m| {
+                const res = (try runOkEnv(arena, git, pin_env, try gh.snapshotArgv(arena, gh_exe, m.repo, m.pr), "gh pr view", &why)) orelse return refusedWith(arena, req, why);
+                const s = gh.parseSnapshot(arena, res.stdout) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return refusedWith(arena, req, "gh pr view: its output isn't a PR's state."),
+                };
+                // The base is pinned as the head is: the poller asks again if it changes.
+                if (s.base.len == 0) return refusedWith(arena, req, "gh pr view: the PR names no base branch.");
+                m.base = s.base;
+                snap = s;
+                head = s.head;
+            },
+            // The release is made at the commit its target names now, as the user sees it.
+            .release => |*r| {
+                const path = try std.fmt.allocPrint(arena, "repos/{s}/commits/{s}", .{ r.repo, r.target });
+                const res = (try runOkEnv(arena, git, pin_env, &.{ gh_exe, "api", path, "--jq", ".sha" }, "gh api commits", &why)) orelse return refusedWith(arena, req, why);
+                const sha = std.mem.trim(u8, res.stdout, " \t\r\n");
+                if (!fullCommitId(sha)) return refusedWith(arena, req, try std.fmt.allocPrint(arena, "gh api commits: {s} isn't a commit in {s}.", .{ r.target, r.repo }));
+                r.target_ref = r.target;
+                r.target = sha;
+            },
+            // The commit that goes out is the local branch's of the name it pushes to, in full,
+            // read now; it goes to the push url read now, not to whatever the remote names when
+            // it runs. A short lease is made the full id it names here.
+            .push => |*p| {
+                const branch_ref = try std.fmt.allocPrint(arena, "refs/heads/{s}", .{p.branch});
+                const sha = (try commitOf(arena, git, p.cwd, branch_ref, &why)) orelse
+                    return refusedWith(arena, req, try std.fmt.allocPrint(arena, "{s} has no branch {s}: Pleroma pushes the local branch of that name.", .{ p.cwd, p.branch }));
+                head = sha;
+                p.sha = sha;
+                p.url = push_url;
+                if (p.lease) |l| if (!fullCommitId(l)) {
+                    p.lease = (try commitOf(arena, git, p.cwd, l, &why)) orelse
+                        return refusedWith(arena, req, try std.fmt.allocPrint(arena, "lease: {s} isn't a commit in {s}; give the full id of the commit the remote branch is at.", .{ l, p.cwd }));
+                };
+                extra = (try outgoing(arena, git, p.cwd, p.remote, p.branch, sha, &why)) orelse return refusedWith(arena, req, why);
+            },
+            .tag => |*t| {
+                const sha = (try commitOf(arena, git, t.cwd, try std.fmt.allocPrint(arena, "refs/tags/{s}", .{t.tag}), &why)) orelse return refusedWith(arena, req, why);
+                head = sha;
+                t.url = push_url;
+                extra = try std.fmt.allocPrint(arena, "Commit: {s}\n", .{sha});
+            },
+            else => {},
+        }
+        const login = account orelse blk: {
+            const res = (try runOk(arena, git, &.{ gh_exe, "api", "user", "--jq", ".login" }, "gh api user", &why)) orelse return refusedWith(arena, req, why);
+            const l = std.mem.trim(u8, res.stdout, " \t\r\n");
+            if (l.len == 0) return refusedWith(arena, req, "gh api user: no login; run gh auth login.");
+            break :blk l;
+        };
+        req.kind = kind;
+        req.repo = repo;
+        const rule_kind = approvals.kindOf(kind);
+        req.rule = if (any_repo) .approve else if (rule_kind != .api) ruleOf(rules, rule_kind) else switch (endpoint) {
+            .comment => stricter(rules.api, ruleOf(rules, approvals.kindOf(.comment))),
+            .review => stricter(rules.api, ruleOf(rules, approvals.kindOf(.review))),
+            .release => stricter(rules.api, ruleOf(rules, approvals.kindOf(.release))),
+            .other, .merge => rules.api,
+        };
+        req.login = login;
+        req.head = head;
+        req.conditions = if (kind == .merge) rules.conditions else &.{};
+        req.summary = try gh.summaryLine(arena, action, snap, login);
+        req.display = try std.mem.concat(arena, u8, &.{ try gh.displayText(arena, action, snap, login), extra });
+        req.action = try gh.actionJson(arena, action);
+        return null;
     }
 
     fn summon(self: *Preflight, arena: Allocator, cwd_in: []const u8, cmd: *core.Command) !?Refusal {
@@ -306,6 +502,21 @@ pub const Preflight = struct {
         return null;
     }
 
+    /// Approvals gates Claude Code alone: another harness's agent could run gh freely, so while
+    /// approvals is on none is launched (summoned, spawned, woken or resumed) unless config.json
+    /// allows it.
+    fn ungated(self: *const Preflight, arena: Allocator, hname: []const u8) !?Refusal {
+        const ap = approvals.load(arena, rt.io(), self.data);
+        if (ap.on and !ap.allow_ungated_harnesses) return .{ .code = .bad_state, .message = try std.fmt.allocPrint(arena, ungated_msg, .{hname}) };
+        return null;
+    }
+
+    /// A wake or a resume of a custom harness's agent, as ungated says.
+    fn gateHarness(self: *const Preflight, arena: Allocator, t: Target) !?Refusal {
+        if (t.kind != .custom) return null;
+        return self.ungated(arena, t.harness orelse "its harness");
+    }
+
     fn envMap(self: *const Preflight) *const std.process.Environ.Map {
         return self.env orelse rt.env();
     }
@@ -318,6 +529,7 @@ pub const Preflight = struct {
 
     fn checkCustomHarness(self: *const Preflight, arena: Allocator, harness_opt: ?[]const u8) !?Refusal {
         const hname = harness_opt orelse return bad(.bad_input, "harness is required when agent is custom.");
+        if (try self.ungated(arena, hname)) |refusal| return refusal;
         const cfg = config.loadBestEffort(arena, rt.io(), self.data);
         const spec = config.findHarness(cfg, hname) orelse return .{
             .code = .bad_state,
@@ -372,7 +584,7 @@ pub const Preflight = struct {
         return trust.claudeTrusted(v, cwd);
     }
 
-    const Target = struct { kind: model.AgentKind, session_id: ?[]const u8, billing: model.Billing };
+    const Target = struct { kind: model.AgentKind, session_id: ?[]const u8, billing: model.Billing, harness: ?[]const u8 = null };
 
     /// Claude: <projects>\*\<session_id>.jsonl exists.
     fn hasTranscript(self: *Preflight, arena: Allocator, t: Target) bool {
@@ -389,6 +601,162 @@ pub const Preflight = struct {
 
 fn bad(code: routing.Code, message: []const u8) Refusal {
     return .{ .code = code, .message = message };
+}
+
+/// The most of a refusal's text kept: gh's and git's stderr can be long.
+const max_refused_bytes = 300;
+
+/// Sets why the approval request can't be filed, for core to refuse it with: valid UTF-8 (a bad
+/// sequence becomes U+FFFD), cut to max_refused_bytes.
+fn refusedWith(arena: Allocator, req: *@FieldType(core.Command, "approval_request"), why: []const u8) Allocator.Error!?Refusal {
+    const text = try std.fmt.allocPrint(arena, "{f}", .{std.unicode.fmtUtf8(why)});
+    var end = @min(text.len, max_refused_bytes);
+    while (end < text.len and end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
+    req.refused = text[0..end];
+    return null;
+}
+
+/// Runs argv through git's runner and returns its result when it exits 0. Otherwise null, with
+/// why naming the call and the first line of its stderr (else its exit code or error).
+fn runOk(arena: Allocator, git: git_mod.Git, argv: []const []const u8, name: []const u8, why: *[]const u8) !?run_mod.Result {
+    return runOkEnv(arena, git, null, argv, name, why);
+}
+
+/// As runOk, with env as the child's whole environment when given (a pinned account's).
+fn runOkEnv(arena: Allocator, git: git_mod.Git, env: ?*const std.process.Environ.Map, argv: []const []const u8, name: []const u8, why: *[]const u8) !?run_mod.Result {
+    const ran = if (env) |e| git.runner.runEnv(arena, argv, null, git.timeout_ms, e) else git.runner.run(arena, argv, null, git.timeout_ms);
+    const res = ran catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            // A runner that can't find the exe names FileNotFound: point at the override.
+            const hint: []const u8 = if (err != error.FileNotFound) "" else if (std.mem.startsWith(u8, name, "gh ")) "; set PLEROMA_GH to gh's path" else "; set PLEROMA_GIT to git.exe's path";
+            why.* = try std.fmt.allocPrint(arena, "{s}: {t}{s}", .{ name, err, hint });
+            return null;
+        },
+    };
+    if (res.code == 0) return res;
+    const line = firstLine(res.stderr);
+    why.* = if (line.len > 0)
+        try std.fmt.allocPrint(arena, "{s}: {s}", .{ name, line })
+    else
+        try std.fmt.allocPrint(arena, "{s}: exit {d}", .{ name, res.code });
+    return null;
+}
+
+const PushTarget = struct { repo: []const u8, url: []const u8 };
+
+/// The GitHub repo ("owner/name") a push to remote lands in, from the repo at cwd, and the push
+/// url that names it. Its push urls are read (a pushurl or a pushInsteadOf can send a push
+/// somewhere other than the fetch url), and every one must name the same repo; the first is
+/// kept. Null with why set when git fails, a url isn't GitHub's or names no plain repo, or the
+/// push goes to more than one repo.
+fn remoteRepo(arena: Allocator, git: git_mod.Git, cwd: []const u8, remote: []const u8, why: *[]const u8) !?PushTarget {
+    const res = (try runOk(arena, git, &.{ git.exe, "-C", cwd, "remote", "get-url", "--push", "--all", remote }, "git remote get-url", why)) orelse return null;
+    var found: ?PushTarget = null;
+    var it = std.mem.splitScalar(u8, res.stdout, '\n');
+    while (it.next()) |raw| {
+        const url = std.mem.trim(u8, raw, " \t\r");
+        if (url.len == 0) continue;
+        const repo = gh.repoFromRemote(url) orelse "";
+        if (!gh.validRepo(repo)) {
+            why.* = try std.fmt.allocPrint(arena, "{s} in {s} isn't a GitHub remote ({s}).", .{ remote, cwd, url });
+            return null;
+        }
+        if (found) |first| if (!std.ascii.eqlIgnoreCase(first.repo, repo)) {
+            why.* = try std.fmt.allocPrint(arena, "{s} in {s} pushes to more than one repo ({s} and {s}).", .{ remote, cwd, first.repo, repo });
+            return null;
+        };
+        if (found == null) found = .{ .repo = repo, .url = url };
+    }
+    if (found == null) why.* = try std.fmt.allocPrint(arena, "{s} in {s} has no url.", .{ remote, cwd });
+    return found;
+}
+
+/// The dialog's lines for what a push of sha to remote's branch sends: the commits the repo's
+/// remote-tracking ref for that branch doesn't have, max_listed of them by name and then how many
+/// more, or that it is a new branch when the repo has no such ref. Null with why set when git
+/// fails.
+fn outgoing(arena: Allocator, git: git_mod.Git, cwd: []const u8, remote: []const u8, branch: []const u8, sha: []const u8, why: *[]const u8) !?[]const u8 {
+    const tracking = try std.fmt.allocPrint(arena, "refs/remotes/{s}/{s}^{{commit}}", .{ remote, branch });
+    const found = git.runner.run(arena, &.{ git.exe, "-C", cwd, "rev-parse", "--verify", "--quiet", tracking }, null, git.timeout_ms) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            why.* = try std.fmt.allocPrint(arena, "git rev-parse: {t}", .{err});
+            return null;
+        },
+    };
+    // --quiet: a ref that isn't there exits 1 and says nothing.
+    if (found.code == 1 and firstLine(found.stderr).len == 0)
+        return try std.fmt.allocPrint(arena, "New branch: {s} has no {s}/{s}.\n", .{ cwd, remote, branch });
+    if (found.code != 0) {
+        const line = firstLine(found.stderr);
+        why.* = try std.fmt.allocPrint(arena, "git rev-parse: {s}", .{if (line.len > 0) line else "it failed"});
+        return null;
+    }
+    const theirs = std.mem.trim(u8, found.stdout, " \t\r\n");
+    const range = try std.fmt.allocPrint(arena, "{s}..{s}", .{ theirs, sha });
+    const counted = (try runOk(arena, git, &.{ git.exe, "-C", cwd, "rev-list", "--count", range }, "git rev-list", why)) orelse return null;
+    const total = std.fmt.parseInt(u64, std.mem.trim(u8, counted.stdout, " \t\r\n"), 10) catch {
+        why.* = "git rev-list: its count isn't a number";
+        return null;
+    };
+    const listed = (try runOk(arena, git, &.{ git.exe, "-C", cwd, "log", "--no-color", "--format=%h %s", "-n", std.fmt.comptimePrint("{d}", .{max_listed}), range }, "git log", why)) orelse return null;
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const w = &aw.writer;
+    try w.print("{d} commit{s} not on {s}/{s}:\n", .{ total, if (total == 1) "" else "s", remote, branch });
+    var shown: u64 = 0;
+    var it = std.mem.splitScalar(u8, listed.stdout, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, " \t\r");
+        if (line.len == 0 or shown == max_listed) continue;
+        try w.print("{s}\n", .{line});
+        shown += 1;
+    }
+    if (total > shown) try w.print("and {d} more\n", .{total - shown});
+    return aw.written();
+}
+
+/// A commit's full id: 40 hex characters (64 in a SHA-256 repo).
+fn fullCommitId(s: []const u8) bool {
+    if (s.len != 40 and s.len != 64) return false;
+    for (s) |c| if (!std.ascii.isHex(c)) return false;
+    return true;
+}
+
+/// approve when either is.
+fn stricter(a: model.ApprovalRule, b: model.ApprovalRule) model.ApprovalRule {
+    return if (a == .approve or b == .approve) .approve else .free;
+}
+
+/// The rule rules sets for kind.
+fn ruleOf(rules: approvals.Resolved, kind: approvals.Kind) model.ApprovalRule {
+    return switch (kind) {
+        .merge => rules.merge,
+        .push => rules.push,
+        .release => rules.release,
+        .comment => rules.comment,
+        .api => rules.api,
+    };
+}
+
+/// The full id of the commit rev names in the repo at cwd; null with why set when git fails.
+fn commitOf(arena: Allocator, git: git_mod.Git, cwd: []const u8, rev: []const u8, why: *[]const u8) !?[]const u8 {
+    const spec = try std.fmt.allocPrint(arena, "{s}^{{commit}}", .{rev});
+    const res = (try runOk(arena, git, &.{ git.exe, "-C", cwd, "rev-parse", "--verify", spec }, "git rev-parse", why)) orelse return null;
+    const id = std.mem.trim(u8, res.stdout, " \t\r\n");
+    if (id.len > 0) return id;
+    why.* = "git rev-parse: no commit";
+    return null;
+}
+
+/// The first line of text that isn't blank, without its line end; "" when none is.
+fn firstLine(text: []const u8) []const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len > 0) return line;
+    }
+    return "";
 }
 
 fn nowMs() i64 {
@@ -477,6 +845,7 @@ fn target(arena: Allocator, hub: *Hub, caller: routing.Caller, who: Who) !?Prefl
                 .kind = agent.kind,
                 .session_id = if (agent.session_id) |s| try a.dupe(u8, s) else null,
                 .billing = agent.billing,
+                .harness = if (agent.harness) |h| try a.dupe(u8, h) else null,
             };
         }
     }.run);

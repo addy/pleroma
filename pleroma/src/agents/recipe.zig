@@ -39,6 +39,8 @@ pub const Options = struct {
     archon_skill: ?[]const u8 = null,
     /// Resolved harness specification when `a.kind == .custom`.
     custom_harness: ?config.HarnessSpec = null,
+    /// "K=V" pairs from config's agent_env for this agent's role, passed as more `--env` pairs.
+    env: []const []const u8 = &.{},
 };
 
 /// The only built-in tools an Aeon has (--tools): A3b's probe (ST) left him Read, Grep, Glob, the
@@ -216,7 +218,9 @@ pub fn argv(arena: Allocator, exes: Exes, dirs: Dirs, a: Agent, mode: model.Laun
 pub fn argvWith(arena: Allocator, exes: Exes, dirs: Dirs, a: Agent, mode: model.LaunchMode, archon_override: ?[]const []const u8, opts: Options) Error![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     const data_arg = std.fmt.allocPrint(arena, "PLEROMA_DATA={s}", .{dirs.data}) catch return error.OutOfMemory;
-    try out.appendSlice(arena, &.{ exes.pleroma, "exec", "--env", data_arg, a.id, "--" });
+    try out.appendSlice(arena, &.{ exes.pleroma, "exec", "--env", data_arg });
+    for (opts.env) |pair| try out.appendSlice(arena, &.{ "--env", pair });
+    try out.appendSlice(arena, &.{ a.id, "--" });
     if (a.role == .archon and archon_override != null) {
         try out.appendSlice(arena, archon_override.?);
     } else {

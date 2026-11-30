@@ -1,7 +1,7 @@
 import type {
   Aeon, ApiTally, Archon, Ask, CodexEntry, CommandReply, Failure, Familiar, HarnessesView, HarnessInfo, JumpReply,
   Kamea, KameaBalance, KameaCast, KameaGenesis, KameaPole, KameaReading, KameaStroke, KameaTransform,
-  ServerInfo, StateView,
+  Request, ServerInfo, StateView,
 } from "./types";
 
 /** A reply that doesn't match the contract. path names the field, e.g. "archons[0].familiars[1].state" ("" for the whole body). */
@@ -104,9 +104,26 @@ function aeon(x: unknown, p: string): Aeon {
     state_since_ms: num(o, "state_since_ms", p), rex_session: strOrNull(o, "rex_session", p), rex_window: strOrNull(o, "rex_window", p),
   };
 }
+function request(x: unknown, p: string): Request {
+  const o = obj(x, p);
+  return {
+    seq: num(o, "seq", p), archon: str(o, "archon", p), archon_name: str(o, "archon_name", p), kind: str(o, "kind", p),
+    repo: str(o, "repo", p), summary: str(o, "summary", p), display: str(o, "display", p), status: str(o, "status", p),
+    head: strOrNull(o, "head", p),
+    conditions: arr(o, "conditions", p, (c, cp) => {
+      if (typeof c !== "string") throw new ReplyError(cp, "expected a string");
+      return c;
+    }),
+    ask: numOrNull(o, "ask", p), detail: strOrNull(o, "detail", p), login: strOrNull(o, "login", p),
+    // Absent from an older server.
+    note: o["note"] === undefined ? null : strOrNull(o, "note", p), number: o["number"] === undefined ? null : numOrNull(o, "number", p),
+  };
+}
 function ask(x: unknown, p: string): Ask {
   const o = obj(x, p);
   return {
+    // An approval ask names its request; every other ask has none.
+    ...(o["request"] === undefined || o["request"] === null ? {} : { request: num(o, "request", p) }),
     seq: num(o, "seq", p), ts: num(o, "ts", p), archon: str(o, "archon", p), archon_name: str(o, "archon_name", p),
     agent: str(o, "agent", p), agent_name: str(o, "agent_name", p), kind: str(o, "kind", p), text: str(o, "text", p),
     choices: arr(o, "choices", p, (c, cp) => {
@@ -122,6 +139,7 @@ export function parseStateView(x: unknown): StateView {
     seq: num(o, "seq", ""), archons: arr(o, "archons", "", archon), asks: arr(o, "asks", "", ask),
     aeons: o["aeons"] === undefined ? [] : arr(o, "aeons", "", aeon),
     ...(o["api"] === undefined ? {} : { api: apiTally(o["api"], "api") }),
+    ...(o["requests"] === undefined ? {} : { requests: arr(o, "requests", "", request) }),
   };
 }
 

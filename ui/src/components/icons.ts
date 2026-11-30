@@ -35,10 +35,11 @@ const STATE: Record<string, string> = {
 };
 const OTHER_STATE = g(0xF02D7); // md-help_circle
 
-const ASK: Record<"question" | "stuck" | "alert", Icon> = {
+const ASK: Record<"question" | "stuck" | "alert" | "approval", Icon> = {
   question: { glyph: g(0xF1738), color: toneColor.asking }, // md-chat_question
   stuck: { glyph: g(0xF0E47), color: toneColor.alarm }, // md-hand_back_right
   alert: { glyph: g(0xF0029), color: toneColor.alarm }, // md-alert_octagon
+  approval: { glyph: g(0xF0565), color: toneColor.asking }, // md-shield_check
 };
 
 const LINK: Record<"live" | "connecting" | "down", Icon> = {
@@ -74,7 +75,7 @@ export const engineIcon = (e: Engine): Icon => ENGINE[e];
 /** The state's icon in its word's colour; a state this build doesn't know gets md-help_circle. */
 export const stateIcon = (state: string): Icon => ({ glyph: STATE[state] ?? OTHER_STATE, color: toneColor[toneOf(state)] });
 
-export const askIcon = (tag: "question" | "stuck" | "alert"): Icon => ASK[tag];
+export const askIcon = (tag: "question" | "stuck" | "alert" | "approval"): Icon => ASK[tag];
 
 export const linkIcon = (kind: "live" | "connecting" | "down"): Icon => LINK[kind];
 

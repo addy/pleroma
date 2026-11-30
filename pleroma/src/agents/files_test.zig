@@ -6,7 +6,10 @@ const configs = @import("configs.zig");
 const roles = @import("roles.zig");
 const billing_roles = @import("../billing/roles.zig");
 const brief = @import("brief.zig");
+const log = @import("../log.zig");
 const model = @import("../core/model.zig");
+const approvals_config = @import("../approvals/config.zig");
+const approvals_roles = @import("../approvals/roles.zig");
 
 const testing = std.testing;
 const io = testing.io;
@@ -146,7 +149,7 @@ test "writeAdapters writes the API settings, and the API lines only with the mod
     const familiar_settings = try configs.claudeSettings(arena, .familiar, exe, shared);
 
     try files.writeAdapters(arena, io, t.path, shared, exe);
-    try expectFile(t.tmp.dir, "adapters/claude/familiar-api-settings.json", try configs.claudeApiSettings(arena, exe, shared));
+    try expectFile(t.tmp.dir, "adapters/claude/familiar-api-settings.json", try configs.claudeApiSettings(arena, exe, shared, null));
     try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon);
     try expectFile(t.tmp.dir, "adapters/claude/archon-settings.json", archon_settings);
     try expectFile(t.tmp.dir, "adapters/claude/familiar-settings.json", familiar_settings);
@@ -163,4 +166,186 @@ test "writeAdapters writes the API settings, and the API lines only with the mod
     try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"api_billing\":{\"enabled\":false}}" });
     try files.writeAdapters(arena, io, t.path, shared, exe);
     try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon);
+}
+
+test "writeAdapters gates every role while approvals is on" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+    const settings = [_][]const u8{ "adapters/claude/archon-settings.json", "adapters/claude/familiar-settings.json", "adapters/claude/familiar-api-settings.json", "adapters/claude/aeon-settings.json" };
+
+    try approvals_config.setSwitch(io, t.path, true);
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"approvals\":{\"deny_tools\":[\"mcp__github__merge_pull_request\"]}}" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    const deny = try std.mem.concat(arena, []const u8, &.{ &configs.static_deny, try configs.gateFileRules(arena, t.path), &.{"mcp__github__merge_pull_request"} });
+    const gate: configs.Gate = .{ .deny = deny };
+    try expectFile(t.tmp.dir, settings[0], try configs.claudeSettingsWith(arena, .archon, exe, shared, &.{}, gate));
+    try expectFile(t.tmp.dir, settings[1], try configs.claudeSettingsWith(arena, .familiar, exe, shared, &.{}, gate));
+    try expectFile(t.tmp.dir, settings[2], try configs.claudeApiSettings(arena, exe, shared, gate));
+    try expectFile(t.tmp.dir, settings[3], try configs.claudeSettingsWith(arena, .aeon, exe, shared, &.{}, gate));
+    for (settings) |p| {
+        const got = try t.tmp.dir.readFileAlloc(io, p, arena, .limited(1 << 20));
+        try testing.expect(std.mem.find(u8, got, "\"deny\":[\"Bash(gh pr merge *)\"") != null);
+        try testing.expect(std.mem.find(u8, got, "\"mcp__github__merge_pull_request\"]") != null);
+        try testing.expect(std.mem.find(u8, got, "hook claude pre-tool --gated") != null);
+        try testing.expect(std.mem.find(u8, got, "\"PowerShell\"") != null);
+        // Final review I4: Claude's file tools stay off the rules and the settings.
+        try testing.expect(std.mem.find(u8, got, "/config.json)\"") != null);
+        try testing.expect(std.mem.find(u8, got, "/adapters/**)\"") != null);
+    }
+    const got_gate = (try files.approvalsGate(arena, io, t.path)).?;
+    try testing.expectEqual(deny.len, got_gate.deny.len);
+    for (deny, got_gate.deny) |w, g| try testing.expectEqualStrings(w, g);
+
+    // Off: the marker goes, and the next write is today's files.
+    try approvals_config.setSwitch(io, t.path, false);
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, settings[0], try configs.claudeSettings(arena, .archon, exe, shared));
+    try expectFile(t.tmp.dir, settings[1], try configs.claudeSettings(arena, .familiar, exe, shared));
+    try expectFile(t.tmp.dir, settings[2], try configs.claudeApiSettings(arena, exe, shared, null));
+    try expectFile(t.tmp.dir, settings[3], try configs.claudeSettings(arena, .aeon, exe, shared));
+    try testing.expect(try files.approvalsGate(arena, io, t.path) == null);
+}
+
+test "a config approvals can't read still gates, with the built-in rules alone" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+    try approvals_config.setSwitch(io, t.path, true);
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{not json" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    const deny = try std.mem.concat(arena, []const u8, &.{ &configs.static_deny, try configs.gateFileRules(arena, t.path) });
+    try expectFile(t.tmp.dir, "adapters/claude/archon-settings.json", try configs.claudeSettingsWith(arena, .archon, exe, shared, &.{}, .{ .deny = deny }));
+    const got = try t.tmp.dir.readFileAlloc(io, "adapters/claude/archon-settings.json", arena, .limited(1 << 20));
+    try testing.expect(std.mem.find(u8, got, "\"deny\":[\"Bash(gh pr merge *)\"") != null);
+    try testing.expect(std.mem.find(u8, got, "hook claude pre-tool --gated") != null);
+}
+
+test "the GitHub lines follow the approvals switch" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon);
+    try expectFile(t.tmp.dir, "adapters/roles/familiar.md", roles.familiar);
+
+    try approvals_config.setSwitch(io, t.path, true);
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ approvals_roles.archon_approvals);
+    const familiar = try t.tmp.dir.readFileAlloc(io, "adapters/roles/familiar.md", arena, .limited(1 << 20));
+    try testing.expect(std.mem.endsWith(u8, familiar, approvals_roles.familiar_approvals));
+    try testing.expectEqualStrings(roles.familiar ++ approvals_roles.familiar_approvals, familiar);
+    // An Aeon's role is his own.
+    try expectFile(t.tmp.dir, "adapters/roles/aeon-horos.md", roles.aeon_horos);
+
+    // With the API module on too, the GitHub section comes after the API one.
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"api_billing\":{\"enabled\":true}}" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ billing_roles.archon_lines ++ "\n" ++ approvals_roles.archon_approvals);
+
+    // Off: both sections of approvals go at the next write.
+    try approvals_config.setSwitch(io, t.path, false);
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ billing_roles.archon_lines);
+    try expectFile(t.tmp.dir, "adapters/roles/familiar.md", roles.familiar);
+}
+
+test "the GitHub lines name the tools and forbid wrapping a gated command" {
+    const archon = approvals_roles.archon_approvals;
+    try testing.expect(std.mem.startsWith(u8, archon, "## GitHub actions"));
+    for ([_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_release", "pleroma_tag", "pleroma_push", "pleroma_api", "by mail", "never retry a denied command another way", "--force-with-lease", "with its exact text" }) |s| {
+        try testing.expect(std.mem.find(u8, archon, s) != null);
+    }
+    const familiar = approvals_roles.familiar_approvals;
+    try testing.expect(std.mem.find(u8, familiar, "## GitHub actions") != null);
+    try testing.expect(std.mem.find(u8, familiar, "pleroma_send") != null);
+    // Work feedback: the gate reads only the command line, so wrapping one is forbidden in both.
+    for ([_][]const u8{ archon, familiar }) |text| {
+        try testing.expect(std.mem.find(u8, text, "Never put a gated gh or git command in a script, alias or function") != null);
+        try testing.expect(std.mem.find(u8, text, "the gate reads only the command line you run") != null);
+        try testing.expect(std.unicode.utf8ValidateSlice(text));
+        try testing.expect(text.len < 2048);
+    }
+}
+
+test "deny_tools that aren't tool names are logged and left out" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+    var mem = log.MemoryLog.init(testing.allocator);
+    defer mem.deinit();
+    try approvals_config.setSwitch(io, t.path, true);
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"approvals\":{\"deny_tools\":[\"mcp__github__merge_pull_request\",\"mcp__x(foo)\",\"Bash(\",\"WebFetch\",\"\"]}}" });
+    try files.writeAdaptersWith(arena, io, t.path, shared, exe, mem.log());
+    const deny = try std.mem.concat(arena, []const u8, &.{ &configs.static_deny, try configs.gateFileRules(arena, t.path), &.{ "mcp__github__merge_pull_request", "WebFetch" } });
+    try expectFile(t.tmp.dir, "adapters/claude/archon-settings.json", try configs.claudeSettingsWith(arena, .archon, exe, shared, &.{}, .{ .deny = deny }));
+    const got = try t.tmp.dir.readFileAlloc(io, "adapters/claude/familiar-settings.json", arena, .limited(1 << 20));
+    try testing.expect(std.mem.find(u8, got, "mcp__x(foo)") == null);
+    try testing.expect(std.mem.find(u8, got, "\"Bash(\"") == null);
+    try testing.expect(std.mem.find(u8, got, "\"Bash(gh pr merge *)\"") != null);
+    try testing.expect(mem.contains("mcp__x(foo)"));
+    try testing.expect(mem.contains("\"Bash(\""));
+    try testing.expect(!mem.contains("WebFetch"));
+    // The review settings' gate drops them too.
+    const g = (try files.approvalsGate(arena, io, t.path)).?;
+    try testing.expectEqual(deny.len, g.deny.len);
+    for (deny, g.deny) |w, d| try testing.expectEqualStrings(w, d);
+}
+
+test "while approvals is on, a data folder the file rules can't name fails the write" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+    // '[' is gitignore syntax: rather than settings without the file rules, none.
+    const data = try std.fs.path.join(arena, &.{ t.path, "da[ta]" });
+    try approvals_config.setSwitch(io, data, true);
+    try testing.expectError(error.UnsafePath, files.writeAdapters(arena, io, data, shared, exe));
+    try testing.expectError(error.UnsafePath, files.approvalsGate(arena, io, data));
+    try testing.expectError(error.FileNotFound, t.tmp.dir.access(io, "da[ta]/adapters/claude/archon-settings.json", .{}));
+    // Off, the same folder writes as before.
+    try approvals_config.setSwitch(io, data, false);
+    try files.writeAdapters(arena, io, data, shared, exe);
+}
+
+test "the GitHub lines say the user does gated actions while requests are off" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+
+    try approvals_config.setSwitch(io, t.path, true);
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"approvals\":{\"requests\":false}}" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ approvals_roles.archon_gate_only);
+    try expectFile(t.tmp.dir, "adapters/roles/familiar.md", roles.familiar ++ approvals_roles.familiar_gate_only);
+    // A Familiar still mails its Archon, but neither text names a request tool.
+    try testing.expect(std.mem.find(u8, approvals_roles.archon_gate_only, "pleroma_") == null);
+    for ([_][]const u8{ approvals_roles.archon_gate_only, approvals_roles.familiar_gate_only }) |text| {
+        try testing.expect(std.mem.find(u8, text, "pleroma_merge") == null);
+        try testing.expect(std.mem.find(u8, text, "pleroma_api") == null);
+        try testing.expect(std.mem.find(u8, text, "by hand") != null);
+    }
+
+    // Back on: the request lines return.
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"approvals\":{\"requests\":true}}" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ approvals_roles.archon_approvals);
 }

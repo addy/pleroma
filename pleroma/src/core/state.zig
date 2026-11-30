@@ -167,6 +167,36 @@ pub const Ask = struct {
     choices: []const []const u8,
     closed: ?AskClose = null,
     answer: ?[]const u8 = null,
+    /// The request an approval ask is about.
+    request: ?u64 = null,
+};
+
+/// A gated action an agent asked to run. Strings are the State's.
+pub const Request = struct {
+    seq: u64,
+    ts: i64,
+    archon: []const u8,
+    requester: []const u8,
+    kind: model.ApprovalKind,
+    repo: []const u8,
+    summary: []const u8,
+    display: []const u8,
+    action: []const u8,
+    rule: model.ApprovalRule,
+    login: ?[]const u8,
+    head: ?[]const u8,
+    conditions: []const model.Condition,
+    note: ?[]const u8 = null,
+    status: model.ApprovalStatus,
+    detail: ?[]const u8 = null,
+    /// The open approval ask for this request, if any.
+    ask: ?u64 = null,
+    /// The head a CI-failed mail was already sent for.
+    ci_mailed_head: ?[]const u8 = null,
+    /// A merge's base branch as last approved, when the PR's base changed since it was filed
+    /// (null: the action's base holds).
+    base: ?[]const u8 = null,
+    status_since: i64,
 };
 
 pub const Entry = struct { seq: u64, ts: i64, agent: []const u8, archon: []const u8, kind: CodexKind, text: []const u8 };
@@ -199,6 +229,8 @@ pub const State = struct {
     by_id: std.StringArrayHashMapUnmanaged(*Agent) = .empty,
     mail: std.ArrayList(*Mail) = .empty,
     asks: std.ArrayList(*Ask) = .empty,
+    requests: std.ArrayList(*Request) = .empty,
+    request_by_seq: std.AutoHashMapUnmanaged(u64, *Request) = .empty,
     codex: std.ArrayList(*Entry) = .empty,
     mail_by_seq: std.AutoHashMapUnmanaged(u64, *Mail) = .empty,
     ask_by_seq: std.AutoHashMapUnmanaged(u64, *Ask) = .empty,
@@ -216,6 +248,8 @@ pub const State = struct {
         self.by_id.deinit(self.gpa);
         self.mail.deinit(self.gpa);
         self.asks.deinit(self.gpa);
+        self.requests.deinit(self.gpa);
+        self.request_by_seq.deinit(self.gpa);
         self.codex.deinit(self.gpa);
         self.mail_by_seq.deinit(self.gpa);
         self.ask_by_seq.deinit(self.gpa);
@@ -324,6 +358,7 @@ pub const State = struct {
             },
             .ask_opened => |e| {
                 if (!self.by_id.contains(e.archon) or !self.by_id.contains(e.agent)) return error.UnknownAgent;
+                const req = if (e.request) |rs| (self.request_by_seq.get(rs) orelse return error.UnknownAsk) else null;
                 const choices = try self.mem().alloc([]const u8, e.choices.len);
                 for (e.choices, choices) |c, *out| out.* = try self.dupe(c);
                 const k = try self.mem().create(Ask);
@@ -335,10 +370,12 @@ pub const State = struct {
                     .kind = e.kind,
                     .text = try self.dupe(e.text),
                     .choices = choices,
+                    .request = e.request,
                 };
                 try self.asks.ensureUnusedCapacity(self.gpa, 1);
                 try self.ask_by_seq.put(self.gpa, seq, k);
                 self.asks.appendAssumeCapacity(k);
+                if (req) |r| r.ask = seq;
             },
             .ask_closed => |e| {
                 const k = self.ask_by_seq.get(e.ask) orelse return error.UnknownAsk;
@@ -346,6 +383,55 @@ pub const State = struct {
                 const answer = if (e.answer) |s| try self.dupe(s) else null;
                 k.closed = e.how;
                 k.answer = answer;
+                if (k.request) |rs| if (self.request_by_seq.get(rs)) |r| {
+                    if (r.ask == e.ask) r.ask = null;
+                };
+            },
+            .approval_requested => |e| {
+                if (!self.by_id.contains(e.archon)) return error.UnknownAgent;
+                const conditions = try self.mem().dupe(model.Condition, e.conditions);
+                const r = try self.mem().create(Request);
+                r.* = .{
+                    .seq = seq,
+                    .ts = ts,
+                    .archon = try self.dupe(e.archon),
+                    .requester = try self.dupe(e.requester),
+                    .kind = e.kind,
+                    .repo = try self.dupe(e.repo),
+                    .summary = try self.dupe(e.summary),
+                    .display = try self.dupe(e.display),
+                    .action = try self.dupe(e.action),
+                    .rule = e.rule,
+                    .login = if (e.login) |s| try self.dupe(s) else null,
+                    .head = if (e.head) |s| try self.dupe(s) else null,
+                    .conditions = conditions,
+                    .status = .pending,
+                    .status_since = ts,
+                };
+                try self.requests.ensureUnusedCapacity(self.gpa, 1);
+                try self.request_by_seq.put(self.gpa, seq, r);
+                self.requests.appendAssumeCapacity(r);
+            },
+            .approval_decided => |e| {
+                const r = self.request_by_seq.get(e.request) orelse return error.UnknownAsk;
+                if (e.approved) {
+                    const conditions = try self.mem().dupe(model.Condition, e.conditions);
+                    const note = if (e.note) |s| try self.dupe(s) else null;
+                    r.conditions = conditions;
+                    r.note = note;
+                }
+            },
+            .approval_moved => |e| {
+                const r = self.request_by_seq.get(e.request) orelse return error.UnknownAsk;
+                const detail = if (e.detail) |s| try self.dupe(s) else null;
+                const head = if (e.head) |s| try self.dupe(s) else null;
+                r.status = e.to;
+                r.detail = detail;
+                r.status_since = ts;
+                if (head != null) {
+                    if (e.to == .waiting and std.mem.eql(u8, e.detail orelse "", "ci_failed")) r.ci_mailed_head = head else r.head = head;
+                }
+                if (e.base) |b| r.base = try self.dupe(b);
             },
             .codex_added => |e| {
                 if (!self.by_id.contains(e.agent) or !self.by_id.contains(e.archon)) return error.UnknownAgent;
@@ -704,6 +790,28 @@ pub const State = struct {
         return out.items;
     }
 
+    pub fn requestBySeq(self: *const State, seq: u64) ?*const Request {
+        return self.request_by_seq.get(seq);
+    }
+
+    /// Requests still in play (pending, waiting, queued, running), oldest first.
+    pub fn openRequests(self: *const State, arena: Allocator) ![]const *const Request {
+        var out: std.ArrayList(*const Request) = .empty;
+        for (self.requests.items) |r| {
+            if (model.approvalOpen(r.status)) try out.append(arena, r);
+        }
+        return out.items;
+    }
+
+    /// Every request of an Archon, oldest first.
+    pub fn requestsOf(self: *const State, arena: Allocator, archon: []const u8) ![]const *const Request {
+        var out: std.ArrayList(*const Request) = .empty;
+        for (self.requests.items) |r| {
+            if (std.mem.eql(u8, r.archon, archon)) try out.append(arena, r);
+        }
+        return out.items;
+    }
+
     pub fn askBySeq(self: *const State, seq: u64) ?*const Ask {
         return self.ask_by_seq.get(seq);
     }
@@ -755,8 +863,9 @@ pub const State = struct {
         }
         try s.endArray();
         try writeRecords(&s, "mail", self.mail.items);
-        try writeRecords(&s, "asks", self.asks.items);
+        try writeAsks(&s, self.asks.items);
         try writeRecords(&s, "codex", self.codex.items);
+        if (self.requests.items.len > 0) try writeRecords(&s, "requests", self.requests.items);
         // Only when there are any, so a state from before the Kamea reads as it did.
         if (self.genesis.count() > 0) try writeRecords(&s, "genesis", self.genesis.values());
         if (self.casts.count() > 0) try writeRecords(&s, "casts", self.casts.values());
@@ -825,6 +934,25 @@ pub const State = struct {
         try self.by_id.put(self.gpa, rec.id, rec);
     }
 };
+
+/// Like writeRecords, but leaves out an ask's request when it has none, so a state with
+/// no approvals reads as it did before them.
+fn writeAsks(s: *std.json.Stringify, items: []const *Ask) std.Io.Writer.Error!void {
+    try s.objectField("asks");
+    try s.beginArray();
+    for (items) |k| {
+        try s.beginObject();
+        inline for (@typeInfo(Ask).@"struct".field_names) |name| {
+            const omit = comptime std.mem.eql(u8, name, "request");
+            if (!omit or k.request != null) {
+                try s.objectField(name);
+                try s.write(@field(k.*, name));
+            }
+        }
+        try s.endObject();
+    }
+    try s.endArray();
+}
 
 fn writeRecords(s: *std.json.Stringify, name: []const u8, items: anytype) std.Io.Writer.Error!void {
     try s.objectField(name);

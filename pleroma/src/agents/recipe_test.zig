@@ -102,6 +102,26 @@ test "missing ids" {
     try testing.expectError(error.InvalidAgentId, recipe.agentCommand(a, exes, dirs, bad, .start));
 }
 
+test "agent env pairs follow PLEROMA_DATA in argv" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const horos: recipe.Agent = .{ .id = "horos", .name = "Horos", .role = .aeon, .kind = .claude, .archon_id = "sabaoth", .cwd = cwd_root, .session_id = sid };
+    const plain = try recipe.argvWith(a, exes, dirs, horos, .start, null, .{});
+    const cfg = try config.parse(a, "{\"agent_env\":{\"aeon\":{\"REVIEW_SESSION\":\"1\",\"PLEROMA_X\":\"y\",\"bad-name\":\"z\",\"N\":3},\"familiar\":{},\"archon\":{\"A\":\"b\"}}}");
+    const env = try config.agentEnv(a, cfg, .aeon, null);
+    const got = try recipe.argvWith(a, exes, dirs, horos, .start, null, .{ .env = env });
+    try testing.expectEqual(plain.len + 2, got.len);
+    try testing.expectEqualStrings("--env", got[4]);
+    try testing.expectEqualStrings("REVIEW_SESSION=1", got[5]);
+    try testing.expectEqualStrings("horos", got[6]);
+    // An empty map, or no key, leaves the argv as it was.
+    const none = try recipe.argvWith(a, exes, dirs, horos, .start, null, .{ .env = try config.agentEnv(a, try config.parse(a, "{}"), .aeon, null) });
+    try expectArgv(plain, none);
+    const fam_env = try config.agentEnv(a, cfg, .familiar, null);
+    try testing.expectEqual(@as(usize, 0), fam_env.len);
+}
+
 test "archon override" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

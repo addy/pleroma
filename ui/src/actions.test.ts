@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { planFor, keyBarFor } from "./actions";
 import { buildView } from "./view";
-import { sketchState, crowdedState, aeonState, T0 } from "../dev/fixtures";
+import { sketchState, crowdedState, aeonState, approvalState, approvedState, mergeRequest, T0 } from "../dev/fixtures";
 import type { Selection } from "./components/pane";
 import type { StateView } from "./api/types";
 
@@ -113,4 +113,58 @@ test("an Aeon's ask is not an Archon's", () => {
   expect(planFor("pause", av, onHoros, as)).toEqual({ t: "refuse", message: "An Aeon at a prompt can't be paused. Jump to its tab." });
   expect(planFor("jump", av, onHoros, as)).toEqual({ t: "jump", target: { ask: 41 }, name: "Horos" });
   expect(keyBarFor(av, onHoros)).toBe("[enter] jump  [d]ismiss  [k]amea  [h] harnesses  [s]ummon  [?] help");
+});
+
+test("answer on an approval ask opens approve with the request's defaults; dismiss opens deny", () => {
+  const a = approvalState();
+  const av = buildView(a, T0, null, 0);
+  const sel: Selection = { focus: "asks", ask: 60, row: null };
+  const plan = planFor("answer", av, sel, a);
+  expect(plan).toEqual({
+    t: "dialog", dialog: {
+      kind: "approve", ask: 60, archonName: "Sabaoth", title: "Approve", body: mergeRequest().display, merge: true,
+      conditions: { ci: true, reviewed: true, mergeable: true }, note: "", scroll: 0,
+    },
+  });
+  expect(planFor("dismiss", av, sel, a)).toEqual({
+    t: "dialog", dialog: { kind: "deny", ask: 60, archonName: "Sabaoth", title: "squash acme/widgets#12 (3f2a9c1) as @work-login", reason: "" },
+  });
+  expect(keyBarFor(av, sel)).toContain("[a]pprove  [d]eny  [enter] jump");
+});
+
+test("a re-approval's detail leads the body, and the defaults follow the request", () => {
+  const a = approvalState();
+  a.requests = [mergeRequest({ detail: "2 new commits", conditions: ["ci"] })];
+  const plan = planFor("answer", buildView(a, T0, null, 0), { focus: "asks", ask: 60, row: null }, a);
+  expect(plan.t).toBe("dialog");
+  const d = (plan as { dialog: { title: string; body: string; conditions: unknown } }).dialog;
+  expect(d.title).toBe("Approve again");
+  expect(d.body).toBe("New since you approved:\n2 new commits\n\n" + mergeRequest().display);
+  expect(d.conditions).toEqual({ ci: true, reviewed: false, mergeable: false });
+});
+
+test("a re-approval opens with the note the user gave before; a first approval with none", () => {
+  const first = approvalState();
+  first.requests = [mergeRequest({ note: "ship it" })];
+  const fv = buildView(first, T0, null, 0);
+  const plan = planFor("answer", fv, { focus: "asks", ask: 60, row: null }, first);
+  expect(plan.t === "dialog" && plan.dialog.kind === "approve" && plan.dialog.note).toBe("");
+  const again = approvalState();
+  again.requests = [mergeRequest({ note: "ship it", detail: "2 new commits since 3f2a9c1" })];
+  const av = buildView(again, T0, null, 0);
+  const plan2 = planFor("answer", av, { focus: "asks", ask: 60, row: null }, again);
+  expect(plan2.t === "dialog" && plan2.dialog.kind === "approve" && plan2.dialog.note).toBe("ship it");
+});
+
+test("retire on an APPROVED row revokes that request, after a confirm", () => {
+  const a = approvedState();
+  const av = buildView(a, T0, null, 0);
+  const on: Selection = { focus: "approved", ask: null, row: null, approved: "r:8" };
+  expect(planFor("retire", av, on, a)).toEqual({
+    t: "dialog", dialog: { kind: "confirm", title: "Revoke request 8?", body: "Sabaoth's approval of acme/widgets #12 merge is withdrawn; nothing is merged.", summary: null },
+    command: { approval_withdraw: { request: 8 } }, done: "Revoked request 8.",
+  });
+  expect(keyBarFor(av, on)).toContain("[r]evoke");
+  // Nothing else on that row.
+  expect(planFor("wake", av, on, a)).toEqual({ t: "refuse", message: "Select an Archon first." });
 });

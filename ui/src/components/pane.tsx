@@ -8,18 +8,23 @@ import type { ReactNode } from "react";
 import type { HarnessInfo } from "../api/types";
 import type { Link } from "../store";
 import type { AeonRow, AskRow, Detail, KameaAgentKind, KameaView, Row, ViewModel } from "../view";
-import { fit, type Engine, type Tone } from "../format";
+import { fit, visible, type Engine, type Tone } from "../format";
 import { askIcon, codexIcon, engineIcon, linkIcon, mark, stateIcon, type Icon } from "./icons";
 import { kameaPalette, noteColor, toneColor, ui } from "./theme";
 
-export type Focus = "asks" | "aeons" | "archons";
-export interface Selection { focus: Focus; ask: number | null /* AskRow.seq */; row: string | null /* Row.key */; aeon?: string | null /* AeonRow.key */ }
+export type Focus = "asks" | "aeons" | "approved" | "archons";
+export interface Selection { focus: Focus; ask: number | null /* AskRow.seq */; row: string | null /* Row.key */; aeon?: string | null /* AeonRow.key */; approved?: string | null /* ApprovedRow.key */ }
 export type Note = { tone: "info" | "warn" | "error"; text: string } | null;
 export type Dialog =
   | { kind: "answer"; ask: number; archonName: string; question: string; choices: string[]; text: string }
   | { kind: "summon"; field: 0 | 1 | 2 | 3; name: string; goal: string; cwd: string; agent?: string }
   | { kind: "add_harness"; field: 0 | 1; name: string; cmd: string }
-  | { kind: "confirm"; title: string; body: string; summary: string | null };
+  | { kind: "confirm"; title: string; body: string; summary: string | null }
+  | { kind: "approve"; ask: number; archonName: string; title: string; body: string; merge: boolean;
+      conditions: { ci: boolean; reviewed: boolean; mergeable: boolean }; note: string; scroll: number;
+      /** Which of the three conditions space toggles (0-2); 3 is the note, where space types. Absent is the first. */
+      focus?: number }
+  | { kind: "deny"; ask: number; archonName: string; title: string; reason: string };
 export interface HarnessesOverlay {
   kind: "harnesses";
   loading: boolean;
@@ -96,23 +101,28 @@ function Line(p: { segs: Seg[]; width: number; inverse?: boolean; onDown?: () =>
 
 // ---- layout -----------------------------------------------------------------
 
-interface Layout { mode: "side" | "stack" | "solo"; asksInner: number; aeonsH: number; archonsW: number; archonsH: number; detailW: number; detailH: number }
+interface Layout { mode: "side" | "stack" | "solo"; asksInner: number; aeonsH: number; approvedH: number; archonsW: number; archonsH: number; detailW: number; detailH: number }
+
+const APPROVED_MAX = 3;
+/** Lines inside the APPROVED box: every row up to three, else three and a "↓ n more"; 0 when nothing waits. */
+const approvedInner = (v: ViewModel) => (v.approved.length > APPROVED_MAX ? APPROVED_MAX + 1 : v.approved.length);
 
 /** Call 10: ASKS takes at most 40% of the height; side by side from 100 columns, stacked from 60, no detail below that. */
 function layoutFor(W: number, H: number, v: ViewModel): Layout {
   const body = Math.max(0, H - 3); // header, status line, key bar
   const asksInner = Math.min(Math.max(1, v.asks.length), Math.max(1, Math.floor(H * 0.4) - 2));
   const aeonsH = v.aeons.length > 0 ? v.aeons.length + 2 : 0;
-  const rest = Math.max(3, body - (asksInner + 2) - aeonsH - (v.idle.length > 0 ? 1 : 0));
+  const approvedH = approvedInner(v) > 0 ? approvedInner(v) + 2 : 0;
+  const rest = Math.max(3, body - (asksInner + 2) - aeonsH - approvedH - (v.idle.length > 0 ? 1 : 0));
   if (v.detail && W >= 100) {
     const aw = Math.max(36, Math.floor(W * 0.42));
-    return { mode: "side", asksInner, aeonsH, archonsW: aw, archonsH: rest, detailW: W - aw, detailH: rest };
+    return { mode: "side", asksInner, aeonsH, approvedH, archonsW: aw, archonsH: rest, detailW: W - aw, detailH: rest };
   }
   if (v.detail && W >= 60) {
     const ah = Math.ceil(rest * 0.55);
-    if (rest - ah >= 3) return { mode: "stack", asksInner, aeonsH, archonsW: W, archonsH: ah, detailW: W, detailH: rest - ah };
+    if (rest - ah >= 3) return { mode: "stack", asksInner, aeonsH, approvedH, archonsW: W, archonsH: ah, detailW: W, detailH: rest - ah };
   }
-  return { mode: "solo", asksInner, aeonsH, archonsW: W, archonsH: rest, detailW: 0, detailH: 0 };
+  return { mode: "solo", asksInner, aeonsH, approvedH, archonsW: W, archonsH: rest, detailW: 0, detailH: 0 };
 }
 
 /** The slice of items that keeps items[sel] in view within cap lines, counting the "↑/↓ n more" lines. */
@@ -250,7 +260,7 @@ function askSegsLive(a: AskRow, selected: boolean, w: number, nameW: number, wid
     { t: padTo(askName(a), nameW) + "  ", bold: true },
     { t: a.age.padStart(4) + "  ", fg: ui.dim },
     ...(wide ? [{ t: kind.glyph + " ", fg: kind.color }] : []),
-    { t: padTo(a.tag, 8) + "  ", fg: a.tag === "question" ? toneColor.asking : toneColor.alarm },
+    { t: padTo(a.tag, 8) + "  ", fg: a.tag === "question" || a.tag === "approval" ? toneColor.asking : toneColor.alarm },
   ];
   const used = head.reduce((n, s) => n + width(s.t), 0);
   const text = clean(a.text);
@@ -517,6 +527,8 @@ const HELP: Array<[string, string]> = [
   ["Enter, j", "jump to the agent's tab"],
   ["a", "answer a question"],
   ["d", "dismiss a stuck ask or an alert"],
+  ["a, d", "on an approval ask: approve (Enter sends) or deny"],
+  ["r", "on an APPROVED merge: revoke it"],
   ["p", "pause a Familiar"],
   ["u", "resume a paused Familiar"],
   ["s", "summon an Archon"],
@@ -533,6 +545,34 @@ const HELP: Array<[string, string]> = [
 
 interface OverlayLine { segs: Seg[]; inverse?: boolean; onDown?: () => void }
 const plain = (segs: Seg[]): OverlayLine => ({ segs });
+
+type ApproveDialog = Extract<Dialog, { kind: "approve" }>;
+const CONDITIONS = [["ci", "CI green"], ["reviewed", "reviewed"], ["mergeable", "mergeable"]] as const;
+
+/** The approve dialog's body exactly as it will be sent: indentation kept, tabs, CRs and hidden characters made visible, a long line cut at the box (never reflowed); its lines are scrolled, never cut off. */
+export function approveBody(d: ApproveDialog, inner: number): string[] {
+  const w = Math.max(10, Math.min(inner, 64));
+  return d.body.split("\n").flatMap((l) => {
+    const text = visible(l);
+    const out: string[] = [];
+    let cur = "";
+    for (const ch of text) {
+      if (cur !== "" && width(cur + ch) > w) { out.push(cur); cur = ""; }
+      cur += ch;
+    }
+    out.push(cur);
+    return out;
+  });
+}
+
+/** How the body's window sits in a terminal of W by H: its line count, how many show at once, and the farthest it scrolls. */
+export function approveMetrics(d: ApproveDialog, W: number, H: number): { total: number; shown: number; max: number } {
+  const total = approveBody(d, Math.max(1, W - 6)).length;
+  const fixed = (d.merge ? 4 : 0) + 1 + (d.merge ? 2 : 1); // the conditions, the note, the hints
+  const cap = Math.max(1, Math.min(10, Math.max(1, H - 4) - fixed));
+  const shown = total <= cap ? total : Math.max(1, cap - 1); // one line is left for "↓ n more"
+  return { total, shown, max: Math.max(0, total - shown) };
+}
 
 /** inner is the widest a line can be; typed text shows its tail so the cursor and the newest characters stay in view. */
 function overlayContent(
@@ -586,6 +626,35 @@ function overlayContent(
   }
   const d = o.dialog;
   const cursor: Seg = { t: "█", fg: ui.accent };
+  if (d.kind === "approve") {
+    const w = Math.max(10, Math.min(inner, 64));
+    const { total, shown, max } = approveMetrics(d, inner + 6, maxLines + 4);
+    const at = Math.max(0, Math.min(d.scroll, max));
+    const body = approveBody(d, inner).slice(at, at + shown);
+    const lines: OverlayLine[] = body.map((t) => plain([{ t }]));
+    const above = at, below = total - at - shown;
+    if (above > 0 || below > 0) {
+      const text = [above > 0 ? "↑ " + above + " more" : "", below > 0 ? "↓ " + below + " more" : ""].filter((t) => t).join("  ");
+      const col = Math.min(w, Math.max(width(text), ...body.map(width)));
+      lines.push(plain([{ t: " ".repeat(Math.max(0, col - width(text))) + text, fg: ui.dim }]));
+    }
+    const focus = d.focus ?? 0;
+    if (d.merge) {
+      lines.push(plain([{ t: "Merge when:", fg: ui.dim }]));
+      CONDITIONS.forEach(([key, word], i) => lines.push(plain([{ t: focus === i ? "▶ " : "  ", fg: ui.accent }, { t: "[" + (d.conditions[key] ? "x" : " ") + "] " + word }])));
+    }
+    const mark = d.merge ? (focus === 3 ? "▶ " : "  ") : "";
+    lines.push(plain([{ t: mark, fg: ui.accent }, { t: "Note: ", fg: ui.dim }, { t: typed(width(mark) + 6, d.note, true) }, cursor]));
+    if (d.merge) lines.push(plain([{ t: "Enter approves · Esc cancels", fg: ui.dim }]), plain([{ t: "Tab · Space toggles · ↑↓ scroll", fg: ui.dim }]));
+    else lines.push(plain([{ t: "Enter approves · ↑↓ scroll · Esc", fg: ui.dim }]));
+    return { title: clean(d.title) + " · " + clean(d.archonName), lines };
+  }
+  if (d.kind === "deny") {
+    const lines: OverlayLine[] = wrapText(clean(d.title), Math.max(10, Math.min(inner, 64)), 3).map((t) => plain([{ t }]));
+    const label = "Reason (optional): ";
+    lines.push(plain([]), plain([{ t: label, fg: ui.dim }, { t: typed(width(label), d.reason, true) }, cursor]), plain([]), plain([{ t: "Enter denies · Esc cancels", fg: ui.dim }]));
+    return { title: "Deny · " + clean(d.archonName), lines };
+  }
   if (d.kind === "answer") {
     const lines: OverlayLine[] = wrapText(clean(d.question), inner, 4).map((t) => plain([{ t }]));
     if (d.choices.length > 0) lines.push(plain([{ t: "choices: ", fg: ui.dim }, { t: d.choices.map(clean).join(" · ") }]));
@@ -681,6 +750,26 @@ export function Pane(p: PaneProps): ReactNode {
       onDown={p.overlay ? undefined : () => p.onSelect({ focus: "aeons", ask: sel.ask, row: sel.row, aeon: e.key })} />
   ));
 
+  // APPROVED: drawn only while a merge waits; a row can be selected and revoked
+  const approvedLines: ReactNode[] = [];
+  if (v.approved.length > 0) {
+    const apIdx = Math.max(0, v.approved.findIndex((a) => a.key === sel.approved));
+    const win = windowed(v.approved, apIdx, approvedInner(v));
+    const shownRows = win.items;
+    const nameW = Math.min(14, Math.max(0, ...shownRows.map((a) => width(clean(a.archonName)))));
+    if (win.above > 0) approvedLines.push(<Line key="up" segs={more(win.above, true)} width={W - 4} />);
+    for (const a of shownRows) {
+      const tail = "  request " + a.seq;
+      const fits = nameW + 2 + width(clean(a.what)) + 2 + width(clean(a.waitsOn)) + width(tail) <= W - 4;
+      // Too narrow for the repo: the PR number and what it waits on matter more.
+      const what = fits ? clean(a.what) : clean(a.what).replace(/^\S+ (?=#)/, "");
+      approvedLines.push(<Line key={a.key} segs={dimmed([{ t: padTo(clean(a.archonName), nameW) + "  ", bold: true }, { t: what + "  " }, { t: clean(a.waitsOn), fg: a.waitsOn === "queued" ? ui.dim : toneColor.waiting }, { t: tail, fg: ui.dim }], p.stale)} width={W - 4}
+        inverse={a.key === sel.approved && sel.focus === "approved"}
+        onDown={p.overlay ? undefined : () => p.onSelect({ focus: "approved", ask: sel.ask, row: sel.row, aeon: sel.aeon, approved: a.key })} />);
+    }
+    if (win.below > 0) approvedLines.push(<Line key="more" segs={more(win.below, false)} width={W - 4} />);
+  }
+
   // ARCHONS
   const rowIdx = Math.max(0, v.rows.findIndex((r) => r.key === sel.row));
   const rowWin = windowed(v.rows, rowIdx, Math.max(1, L.archonsH - 2));
@@ -727,6 +816,12 @@ export function Pane(p: PaneProps): ReactNode {
         <box border borderStyle="single" borderColor={sel.focus === "aeons" ? ui.focusBorder : ui.border} title="AEONS" width={W} height={L.aeonsH}
           flexDirection="column" paddingLeft={1} paddingRight={1}>
           {aeonLines}
+        </box>
+      ) : null}
+      {approvedLines.length > 0 ? (
+        <box border borderStyle="single" borderColor={sel.focus === "approved" ? ui.focusBorder : ui.border} title="APPROVED" width={W} height={L.approvedH}
+          flexDirection="column" paddingLeft={1} paddingRight={1}>
+          {approvedLines}
         </box>
       ) : null}
       {v.idle.length > 0 ? <Line segs={[{ t: " idle: ", fg: ui.dim }, { t: v.idle.map(clean).join(" · ") }]} width={W} /> : null}

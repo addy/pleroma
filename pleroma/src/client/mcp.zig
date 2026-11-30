@@ -13,6 +13,8 @@ const client_mod = @import("client.zig");
 const ops = @import("ops.zig");
 const paths = @import("../paths.zig");
 const billing_config = @import("../billing/config.zig");
+const approvals_config = @import("../approvals/config.zig");
+const gh = @import("../approvals/gh.zig");
 
 const Allocator = std.mem.Allocator;
 const Client = client_mod.Client;
@@ -35,6 +37,8 @@ const Tool = struct {
     run: RunFn,
     /// Replaces schema in the tool list while the API billing module is on.
     api_schema: ?[]const u8 = null,
+    /// Listed only while approvals is on with requests on.
+    gated: bool = false,
 };
 
 pub const billing_off_text = ops.billing_off_text;
@@ -44,6 +48,8 @@ const State = struct {
     log: ?*log_mod.FileLog = null,
     /// The API billing module's switch, read once at start-up.
     api_billing: bool = false,
+    /// The approvals switch with requests on, read once at start-up: the request tools are listed only then.
+    approvals: bool = false,
 };
 
 /// args are the arguments after "mcp"; there are none.
@@ -69,6 +75,8 @@ pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
         // Claude Code's environment carries PLEROMA_DATA, so this is serve's config.json.
         if (paths.dataDir(arena_state.allocator(), env)) |data| {
             state.api_billing = billing_config.load(arena_state.allocator(), rt.io(), env, data).enabled;
+            const ap = approvals_config.load(arena_state.allocator(), rt.io(), data);
+            state.approvals = ap.on and ap.requests;
         } else |_| {}
         for (tools) |t| {
             const wanted = switch (role) {
@@ -77,7 +85,7 @@ pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
                 .aeon => t.who.aeon,
                 .unknown => t.who.archon and t.who.familiar,
             };
-            if (wanted) try server.addTool(.{ .name = t.name, .description = t.description, .input_schema_json = if (state.api_billing) t.api_schema orelse t.schema else t.schema, .func = handle, .ctx = &state });
+            if (wanted and (state.approvals or !t.gated)) try server.addTool(.{ .name = t.name, .description = t.description, .input_schema_json = if (state.api_billing) t.api_schema orelse t.schema else t.schema, .func = handle, .ctx = &state });
         }
     }
     defer if (state.log) |l| l.close();
@@ -133,7 +141,9 @@ fn finish(state: *State, name: []const u8, outcome: []const u8, result: mcp.Tool
 
 /// Reads a tool call's arguments. The first bad one is remembered in bad and
 /// the getters return placeholders, so a tool checks bad once, before running.
-const Args = struct {
+const out_of_memory_text = "Out of memory reading the arguments.";
+
+pub const Args = struct {
     arena: Allocator,
     obj: std.json.ObjectMap,
     bad: ?[]const u8 = null,
@@ -210,13 +220,37 @@ const Args = struct {
         return self.optEnum(E, key) orelse @enumFromInt(0);
     }
 
-    fn strings(self: *Args, key: []const u8) []const []const u8 {
+    /// An object of string values, as the fields of a gh api call, in the order given.
+    pub fn fields(self: *Args, key: []const u8) []const gh.Field {
+        const v = self.value(key, false) orelse return &.{};
+        if (v != .object) {
+            self.fault(key, "must be an object of strings");
+            return &.{};
+        }
+        const out = self.arena.alloc(gh.Field, v.object.count()) catch {
+            self.bad = out_of_memory_text;
+            return &.{};
+        };
+        for (v.object.keys(), v.object.values(), out) |k, item, *o| {
+            if (item != .string) {
+                self.fault(key, "must be an object of strings");
+                return &.{};
+            }
+            o.* = .{ .key = k, .value = item.string };
+        }
+        return out;
+    }
+
+    pub fn strings(self: *Args, key: []const u8) []const []const u8 {
         const v = self.value(key, false) orelse return &.{};
         if (v != .array) {
             self.fault(key, "must be a list of strings");
             return &.{};
         }
-        const out = self.arena.alloc([]const u8, v.array.items.len) catch return &.{};
+        const out = self.arena.alloc([]const u8, v.array.items.len) catch {
+            self.bad = out_of_memory_text;
+            return &.{};
+        };
         for (v.array.items, out) |item, *o| {
             if (item != .string) {
                 self.fault(key, "must be a list of strings");
@@ -234,7 +268,7 @@ const Args = struct {
         return b;
     }
 
-    fn check(self: *Args) ?ops.Outcome {
+    pub fn check(self: *Args) ?ops.Outcome {
         return if (self.bad) |m| .{ .refused = m } else null;
     }
 };
@@ -297,6 +331,31 @@ const tools = [_]Tool{
     .{ .name = "pleroma_verdict", .who = .{ .archon = true, .aeon = true }, .description = "Give your verdict on work held in review. An Archon decides on one of its Familiars: pass (it is done), fix (it goes back to work with your notes) or fail; Pleroma mails you when one needs your decision. Horos gives pass or fix on the review he was given, then ends his turn.", .schema = 
     \\{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fix","fail"]},"notes":{"type":"string","description":"What to change, for fix; optional for pass and fail."},"familiar":{"type":"string","description":"The Familiar's slug. An Archon names it; Horos may leave it out."}},"required":["verdict"]}
     , .run = runVerdict },
+    .{ .name = "pleroma_merge", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to merge a pull request. Pleroma runs it after the user approves, when the conditions hold, and the result comes by mail. Don't merge any other way.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name"},"pr":{"type":"integer"},"method":{"type":"string","enum":["merge","squash","rebase"]}},"required":["repo","pr","method"]}
+    , .run = runMerge },
+    .{ .name = "pleroma_comment", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to comment on a pull request or issue, or to reply to a review comment. The text is approved as written; the result comes by mail.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name"},"number":{"type":"integer","description":"The pull request or issue number."},"body":{"type":"string"},"reply_to":{"type":"integer","description":"The id of the review comment this replies to."}},"required":["repo","number","body"]}
+    , .run = runComment },
+    .{ .name = "pleroma_review", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to submit a review on a pull request. The text is approved as written; the result comes by mail.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name"},"pr":{"type":"integer"},"event":{"type":"string","enum":["comment","approve","request_changes"]},"body":{"type":"string"}},"required":["repo","pr","event","body"]}
+    , .run = runReview },
+    .{ .name = "pleroma_push", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to push a branch from a folder. Pushes your local branch <branch>'s current commit to <remote>/<branch> (Pleroma reads the commit when you ask). A force is only ever a lease on the commit you expect the remote to be at.", .schema = 
+    \\{"type":"object","properties":{"cwd":{"type":"string","description":"The repo folder."},"branch":{"type":"string"},"remote":{"type":"string","description":"origin by default."},"lease":{"type":"string","description":"The commit the remote branch is expected to be at; makes the push a force-with-lease."}},"required":["cwd","branch"]}
+    , .run = runPush },
+    .{ .name = "pleroma_release", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to create a GitHub release. The notes are approved as written; the result comes by mail.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name"},"tag":{"type":"string"},"target":{"type":"string","description":"The commit the tag points at."},"title":{"type":"string"},"notes":{"type":"string"},"draft":{"type":"boolean"},"prerelease":{"type":"boolean"}},"required":["repo","tag","target","title","notes"]}
+    , .run = runRelease },
+    .{ .name = "pleroma_tag", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to push a tag from a folder.", .schema = 
+    \\{"type":"object","properties":{"cwd":{"type":"string","description":"The repo folder."},"tag":{"type":"string"},"remote":{"type":"string","description":"origin by default."}},"required":["cwd","tag"]}
+    , .run = runTag },
+    .{ .name = "pleroma_api", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to make any other GitHub write call: resolving a review thread, requesting reviewers, labels, re-running a workflow, editing or deleting a release. The user sees the method, path and fields.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name; a repos/<owner>/<name>/... path decides it."},"method":{"type":"string","description":"POST, PATCH, PUT or DELETE."},"path":{"type":"string","description":"The API path, such as repos/acme/widgets/labels."},"fields":{"type":"object","additionalProperties":{"type":"string"},"description":"The call's fields."}},"required":["repo","method","path"]}
+    , .run = runApi },
+    .{ .name = "pleroma_requests", .who = .{ .archon = true }, .gated = true, .description = "List your GitHub requests and where each stands.", .schema = "{\"type\":\"object\",\"properties\":{}}", .run = runRequests },
+    .{ .name = "pleroma_withdraw", .who = .{ .archon = true }, .gated = true, .description = "Withdraw a request that is still pending or waiting.", .schema = 
+    \\{"type":"object","properties":{"request":{"type":"integer","description":"The request number."}},"required":["request"]}
+    , .run = runWithdraw },
 };
 
 fn runWhoami(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
@@ -428,6 +487,81 @@ fn runVerdict(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome
     const notes = a.optString("notes");
     if (a.check()) |o| return o;
     return ops.verdict(c, arena, .{ .verdict = verdict, .familiar = familiar, .notes = notes });
+}
+
+fn runMerge(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    const pr = a.uint("pr", u64);
+    const method = a.enumOf(gh.Method, "method");
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .merge = .{ .repo = repo, .pr = pr, .method = method } });
+}
+
+fn runComment(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    const number = a.uint("number", u64);
+    const body = a.string("body");
+    const reply_to = a.optUint("reply_to", u64);
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .comment = .{ .repo = repo, .number = number, .body = body, .reply_to = reply_to } });
+}
+
+fn runReview(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    const pr = a.uint("pr", u64);
+    const event = a.enumOf(gh.ReviewEvent, "event");
+    const body = a.string("body");
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .review = .{ .repo = repo, .pr = pr, .event = event, .body = body } });
+}
+
+fn runPush(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const cwd = a.string("cwd");
+    const branch = a.string("branch");
+    const remote = a.optString("remote") orelse "origin";
+    const lease = a.optString("lease");
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .push = .{ .cwd = cwd, .remote = remote, .branch = branch, .lease = lease } });
+}
+
+fn runRelease(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    const tag = a.string("tag");
+    const target = a.string("target");
+    const title = a.string("title");
+    const notes = a.string("notes");
+    const draft = a.flag("draft");
+    const prerelease = a.flag("prerelease");
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .release = .{ .repo = repo, .tag = tag, .target = target, .title = title, .notes = notes, .draft = draft, .prerelease = prerelease } });
+}
+
+fn runTag(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const cwd = a.string("cwd");
+    const tag = a.string("tag");
+    const remote = a.optString("remote") orelse "origin";
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .tag = .{ .cwd = cwd, .remote = remote, .tag = tag } });
+}
+
+fn runApi(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    const method = a.string("method");
+    const path = a.string("path");
+    const fields = a.fields("fields");
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .api = .{ .repo = repo, .method = method, .path = path, .fields = fields } });
+}
+
+fn runRequests(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    _ = a;
+    return ops.requests(c, arena, false);
+}
+
+fn runWithdraw(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const request = a.uint("request", u64);
+    if (a.check()) |o| return o;
+    return ops.withdraw(c, arena, request);
 }
 
 fn nonEmpty(env: *const std.process.Environ.Map, key: []const u8) ?[]const u8 {

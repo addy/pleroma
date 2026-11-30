@@ -1,7 +1,7 @@
 /** The App: the store, the selection, dialogs, keys and jumps around the Pane (Task 7 of the P5 plan). */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { decodePasteBytes } from "@opentui/core";
-import { usePaste, useKeyboard } from "@opentui/react";
+import { usePaste, useKeyboard, useTerminalDimensions } from "@opentui/react";
 import type { ApiClient } from "./api/client";
 import type { HarnessRequest, StateView, UserCommand } from "./api/types";
 import type { Store } from "./store";
@@ -9,7 +9,7 @@ import { buildKameaView, buildView, type ViewModel } from "./view";
 import { intentFor } from "./keys";
 import { fit } from "./format";
 import { keyBarFor, planFor, type Plan } from "./actions";
-import { Pane, type Dialog, type Focus, type HarnessesOverlay, type KameaPanelState, type Note, type Overlay, type Selection } from "./components/pane";
+import { approveMetrics, Pane, type Dialog, type Focus, type HarnessesOverlay, type KameaPanelState, type Note, type Overlay, type Selection } from "./components/pane";
 
 export interface AppProps { store: Store; client: ApiClient; now?: () => number; tzOffsetMin: number; onQuit: () => void; tickMs?: number /* 5000 */ }
 
@@ -18,6 +18,8 @@ const NOTE_MS = 6000;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const PASTE_CONTROL = /[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}]/gu;
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+/** A dialog about one open ask: the ask closing under it closes the dialog. */
+const isAskDialog = (d: Dialog): d is Extract<Dialog, { kind: "answer" | "approve" | "deny" }> => d.kind === "answer" || d.kind === "approve" || d.kind === "deny";
 interface KeyLike { name: string; ctrl: boolean; shift: boolean; meta: boolean; sequence: string }
 
 /** The Archon the detail box follows: the selected ask's (unless it's an Aeon's), or the selected row's. */
@@ -36,6 +38,10 @@ function archonOf(sel: Selection, s: StateView): string | null {
 function repair(cur: Selection, v: ViewModel, last: { ask: number; row: number }): Selection {
   let { focus, ask, row } = cur;
   let aeon = cur.aeon ?? null;
+  let approved = cur.approved ?? null;
+  if (approved !== null && !v.approved.some((a) => a.key === approved)) approved = null;
+  if (approved === null && v.approved.length) approved = v.approved[0]!.key;
+  if (focus === "approved" && v.approved.length === 0) focus = "archons";
   if (ask !== null && !v.asks.some((a) => a.seq === ask)) ask = v.asks.length ? v.asks[clamp(last.ask, 0, v.asks.length - 1)]!.seq : null;
   if (ask === null && v.asks.length) ask = v.asks[0]!.seq;
   if (row !== null && !v.rows.some((r) => r.key === row)) row = v.rows.length ? v.rows[clamp(last.row, 0, v.rows.length - 1)]!.key : null;
@@ -44,7 +50,7 @@ function repair(cur: Selection, v: ViewModel, last: { ask: number; row: number }
   if (aeon === null && v.aeons.length) aeon = v.aeons[0]!.key;
   if (focus === "asks" && v.asks.length === 0) focus = "archons";
   if (focus === "aeons" && v.aeons.length === 0) focus = "archons";
-  return focus === cur.focus && ask === cur.ask && row === cur.row && aeon === (cur.aeon ?? null) ? cur : { focus, ask, row, aeon };
+  return focus === cur.focus && ask === cur.ask && row === cur.row && aeon === (cur.aeon ?? null) && approved === (cur.approved ?? null) ? cur : { focus, ask, row, aeon, approved };
 }
 
 export function App(p: AppProps): ReactNode {
@@ -61,12 +67,14 @@ export function App(p: AppProps): ReactNode {
   const [note, setNoteState] = useState<Note>(null);
   const [jumping, setJumping] = useState<{ name: string; since: number } | null>(null);
   const [, setBeat] = useState(0);
+  const dims = useTerminalDimensions();
 
   const view = useMemo(() => buildView(state, nowMs, archonOf(sel, state), p.tzOffsetMin), [state, nowMs, sel, p.tzOffsetMin]);
 
   // The latest values, for the key handler and async callbacks.
-  const ref = useRef({ view, sel, state, overlay, kameaOpen, jumping: false, pending: null as { command?: UserCommand; done?: string } | null, sending: false, dialogToken: 0, harnessToken: 0 });
+  const ref = useRef({ dims, view, sel, state, overlay, kameaOpen, jumping: false, pending: null as { command?: UserCommand; done?: string } | null, sending: false, dialogToken: 0, harnessToken: 0 });
   ref.current.view = view;
+  ref.current.dims = dims;
   ref.current.sel = sel;
   ref.current.state = state;
   ref.current.overlay = overlay;
@@ -131,7 +139,7 @@ export function App(p: AppProps): ReactNode {
       }
       return repair(fresh ? { ...cur, focus: "asks", ask: v.asks[0]!.seq } : cur, v, last.current);
     });
-    if (o?.kind === "dialog" && o.dialog.kind === "answer") {
+    if (o?.kind === "dialog" && isAskDialog(o.dialog)) {
       const seq = o.dialog.ask;
       if (!snap.state.asks.some((a) => a.seq === seq)) {
         setOverlayR(null);
@@ -269,9 +277,9 @@ export function App(p: AppProps): ReactNode {
       ref.current.sending = false;
       if (ref.current.dialogToken !== token) return; // closed or replaced meanwhile
       // A refused answer whose ask is gone closes too (the closed-ask rule).
-      const gone = d.kind === "answer" && !ref.current.state.asks.some((a) => a.seq === d.ask);
+      const gone = isAskDialog(d) && !ref.current.state.asks.some((a) => a.seq === d.ask);
       if (ok || gone) return closeDialog();
-      if (d.kind === "answer") p.store.refresh(); // the refusal may mean the ask closed: the new state closes the dialog
+      if (isAskDialog(d)) p.store.refresh(); // the refusal may mean the ask closed: the new state closes the dialog
     });
   };
 
@@ -280,6 +288,15 @@ export function App(p: AppProps): ReactNode {
     if (d.kind === "answer") {
       if (!d.text.trim()) return setNote({ tone: "warn", text: "Type an answer first." });
       return sendFromDialog(d, { answer: { ask: d.ask, text: d.text } }, "Answered " + d.archonName + ".");
+    }
+    if (d.kind === "approve") {
+      const note = d.note.trim();
+      const conditions = (["ci", "reviewed", "mergeable"] as const).filter((c) => d.conditions[c]);
+      return sendFromDialog(d, { approval_decide: { ask: d.ask, approve: true, ...(d.merge ? { conditions } : {}), ...(note ? { note } : {}) } }, "Approved " + d.archonName + ".");
+    }
+    if (d.kind === "deny") {
+      const reason = d.reason.trim();
+      return sendFromDialog(d, { approval_decide: { ask: d.ask, approve: false, ...(reason ? { reason } : {}) } }, "Denied " + d.archonName + ".");
     }
     if (d.kind === "summon") {
       if (!d.goal.trim()) return setNote({ tone: "warn", text: "Give the Archon a goal." });
@@ -331,6 +348,8 @@ export function App(p: AppProps): ReactNode {
 
   const edit = (d: Dialog, f: (s: string) => string): Dialog => {
     if (d.kind === "answer") return { ...d, text: f(d.text) };
+    if (d.kind === "approve") return { ...d, note: f(d.note) };
+    if (d.kind === "deny") return { ...d, reason: f(d.reason) };
     if (d.kind === "summon") {
       if (d.field === 0) return { ...d, name: f(d.name) };
       if (d.field === 1) return { ...d, goal: f(d.goal) };
@@ -356,6 +375,20 @@ export function App(p: AppProps): ReactNode {
       return;
     }
     if (key.name === "return") return submit(d);
+    if (d.kind === "approve") {
+      const at = d.focus ?? 0;
+      if (key.name === "up" || key.name === "down") {
+        const { max } = approveMetrics(d, ref.current.dims.width, ref.current.dims.height);
+        const scroll = clamp(Math.min(d.scroll, max) + (key.name === "down" ? 1 : -1), 0, max);
+        return scroll === d.scroll ? undefined : setOverlayR({ kind: "dialog", dialog: { ...d, scroll } });
+      }
+      if (key.name === "tab" && d.merge) return setOverlayR({ kind: "dialog", dialog: { ...d, focus: (at + (key.shift ? 3 : 1)) % 4 } });
+      // Space toggles the focused condition; on the note it is a space like any other.
+      if (key.name === "space" && d.merge && at < 3) {
+        const c = (["ci", "reviewed", "mergeable"] as const)[at]!;
+        return setOverlayR({ kind: "dialog", dialog: { ...d, conditions: { ...d.conditions, [c]: !d.conditions[c] } } });
+      }
+    }
     if (key.name === "tab") {
       if (d.kind === "summon") {
         const field = ((d.field + (key.shift ? 3 : 1)) % 4) as 0 | 1 | 2 | 3;
@@ -370,7 +403,11 @@ export function App(p: AppProps): ReactNode {
     if (key.name === "backspace") return setOverlayR({ kind: "dialog", dialog: edit(d, (s) => [...s].slice(0, -1).join("")) });
     if (key.ctrl || key.meta) return;
     const ch = key.sequence;
-    if (ch && !CONTROL.test(ch)) setOverlayR({ kind: "dialog", dialog: edit(d, (s) => s + ch) });
+    if (ch && !CONTROL.test(ch)) {
+      const next = edit(d, (s) => s + ch);
+      // Typing is the note: a merge's focus follows it there, so the spaces of a sentence type instead of toggling.
+      setOverlayR({ kind: "dialog", dialog: next.kind === "approve" && next.merge ? { ...next, focus: 3 } : next });
+    }
   };
 
   const harnessesKey = (key: KeyLike, o: HarnessesOverlay) => {
@@ -414,6 +451,11 @@ export function App(p: AppProps): ReactNode {
       const a = v.asks[clamp(i < 0 ? 0 : i + by, 0, v.asks.length - 1)];
       return a ? { ...cur, ask: a.seq } : cur;
     }
+    if (cur.focus === "approved") {
+      const i = v.approved.findIndex((a) => a.key === cur.approved);
+      const a = v.approved[clamp(i < 0 ? 0 : i + by, 0, v.approved.length - 1)];
+      return a ? { ...cur, approved: a.key } : cur;
+    }
     if (cur.focus === "aeons") {
       const i = v.aeons.findIndex((e) => e.key === cur.aeon);
       const e = v.aeons[clamp(i < 0 ? 0 : i + by, 0, v.aeons.length - 1)];
@@ -426,12 +468,13 @@ export function App(p: AppProps): ReactNode {
 
   const switchFocus = () => setSelR((cur) => {
     const v = ref.current.view;
-    const order: Focus[] = [...(v.asks.length ? ["asks" as const] : []), ...(v.aeons.length ? ["aeons" as const] : []), "archons"];
+    const order: Focus[] = [...(v.asks.length ? ["asks" as const] : []), ...(v.aeons.length ? ["aeons" as const] : []), ...(v.approved.length ? ["approved" as const] : []), "archons"];
     const at = order.indexOf(cur.focus);
     const next = order[(at + 1) % order.length]!;
     if (next === cur.focus) return cur;
     if (next === "asks") return { ...cur, focus: "asks", ask: cur.ask ?? v.asks[0]!.seq };
     if (next === "aeons") return { ...cur, focus: "aeons", aeon: cur.aeon ?? v.aeons[0]!.key };
+    if (next === "approved") return { ...cur, focus: "approved", approved: cur.approved ?? v.approved[0]!.key };
     return { ...cur, focus: "archons", row: cur.row ?? v.rows[0]?.key ?? null };
   });
 

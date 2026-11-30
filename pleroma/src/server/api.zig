@@ -90,6 +90,7 @@ pub const Api = struct {
             .{ .POST, "/v1/command", command },
             .{ .POST, "/v1/inbox", inbox },
             .{ .GET, "/v1/asks", asks },
+            .{ .GET, "/v1/approvals", approvalsRoute },
             .{ .GET, "/v1/codex", codexRoute },
             .{ .GET, "/v1/state", stateView },
             .{ .GET, "/v1/events", events },
@@ -461,6 +462,11 @@ fn command(c: *Ctx) anyerror!void {
         return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Malformed command: {t}.", .{err}));
     };
     const caller = callerOf(c.who);
+    if (cmd == .approval_request) {
+        // Preflight fills these in: a caller's never reach it, or core.
+        core.clearPreflightOwned(&cmd.approval_request);
+        if (c.api.preflight.checkFn == null) return fail(c.res, c.arena, .bad_state, "Approvals needs Pleroma's agents on.");
+    }
     if (cmd == .send and cmd.send.to.len == 0) {
         if (cmd.send.reply_to) |seq| {
             const me: []const u8 = if (c.who == .agent) c.who.agent else "";
@@ -537,6 +543,24 @@ fn asks(c: *Ctx) anyerror!void {
     const body = try c.api.hub.query([]const u8, c.arena, {}, struct {
         fn run(_: void, a: Allocator, st: *const State) anyerror![]const u8 {
             return Stringify.valueAlloc(a, .{ .ok = true, .asks = try askViews(a, st) }, .{});
+        }
+    }.run);
+    try sendJson(c, 200, body);
+}
+
+/// GET /v1/approvals: the open requests and the newest 50 closed ones, oldest first, for the user;
+/// for an agent, its Archon's. Only an open request carries its display text.
+fn approvalsRoute(c: *Ctx) anyerror!void {
+    const body = try c.api.hub.query([]const u8, c.arena, c.who, struct {
+        fn run(who: Who, a: Allocator, st: *const State) anyerror![]const u8 {
+            const list: []const *const state_mod.Request = switch (who) {
+                .agent => |id| blk: {
+                    const ag = st.get(id).?;
+                    break :blk try st.requestsOf(a, ag.ownerArchon() orelse ag.id);
+                },
+                else => st.requests.items,
+            };
+            return Stringify.valueAlloc(a, .{ .ok = true, .requests = try requestViews(a, st, try listedRequests(a, list)) }, .{});
         }
     }.run);
     try sendJson(c, 200, body);
@@ -982,7 +1006,81 @@ fn shutdown(c: *Ctx) anyerror!void {
 
 // ---- views -----------------------------------------------------------------
 
-const AskView = struct { seq: u64, ts: i64, archon: []const u8, archon_name: []const u8, agent: []const u8, agent_name: []const u8, kind: model.AskKind, text: []const u8, choices: []const []const u8 };
+/// request: the request an approval ask is about; left out when there is none, so the view
+/// with no approvals is as it was before them.
+const AskView = struct {
+    seq: u64,
+    ts: i64,
+    archon: []const u8,
+    archon_name: []const u8,
+    agent: []const u8,
+    agent_name: []const u8,
+    kind: model.AskKind,
+    text: []const u8,
+    choices: []const []const u8,
+    request: ?u64 = null,
+    pub fn jsonStringify(self: @This(), jw: anytype) !void {
+        return writeOmittingNull(self, jw, &.{"request"});
+    }
+};
+
+const RequestView = struct { seq: u64, archon: []const u8, archon_name: []const u8, kind: model.ApprovalKind, repo: []const u8, summary: []const u8, display: []const u8, status: model.ApprovalStatus, head: ?[]const u8, conditions: []const model.Condition, ask: ?u64, detail: ?[]const u8, login: ?[]const u8, note: ?[]const u8, number: ?u64 };
+
+/// The pull request or issue an action names, in its top-level "pr" or "number", else null.
+fn actionNumber(a: Allocator, action: []const u8) ?u64 {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, a, action, .{}) catch return null;
+    if (v != .object) return null;
+    for ([_][]const u8{ "pr", "number" }) |key| {
+        const n = v.object.get(key) orelse continue;
+        if (n == .integer and n.integer > 0) return @intCast(n.integer);
+    }
+    return null;
+}
+
+/// How many closed requests GET /v1/approvals lists, the newest.
+const closed_listed = 50;
+
+/// Every open request and the newest closed_listed closed ones, in their order.
+fn listedRequests(a: Allocator, all: []const *const state_mod.Request) ![]const *const state_mod.Request {
+    var closed: usize = 0;
+    for (all) |r| {
+        if (!model.approvalOpen(r.status)) closed += 1;
+    }
+    var skip = closed -| closed_listed;
+    var out: std.ArrayList(*const state_mod.Request) = .empty;
+    for (all) |r| {
+        if (!model.approvalOpen(r.status)) {
+            if (skip > 0) {
+                skip -= 1;
+                continue;
+            }
+        }
+        try out.append(a, r);
+    }
+    return out.items;
+}
+
+fn requestViews(a: Allocator, st: *const State, list: []const *const state_mod.Request) ![]const RequestView {
+    const out = try a.alloc(RequestView, list.len);
+    for (list, out) |r, *o| o.* = .{
+        .seq = r.seq,
+        .archon = r.archon,
+        .archon_name = displayName(st, r.archon),
+        .kind = r.kind,
+        .repo = r.repo,
+        .summary = r.summary,
+        .display = if (model.approvalOpen(r.status)) r.display else "",
+        .status = r.status,
+        .head = r.head,
+        .conditions = r.conditions,
+        .ask = r.ask,
+        .detail = r.detail,
+        .login = r.login,
+        .note = r.note,
+        .number = actionNumber(a, r.action),
+    };
+    return out;
+}
 
 fn askViews(a: Allocator, st: *const State) ![]const AskView {
     const open = try st.openAsks(a);
@@ -997,6 +1095,7 @@ fn askViews(a: Allocator, st: *const State) ![]const AskView {
         .kind = k.kind,
         .text = k.text,
         .choices = k.choices,
+        .request = k.request,
     };
     return out;
 }
@@ -1071,9 +1170,11 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
         archons: []const Arch,
         aeons: []const AeonView,
         asks: []const AskView,
+        /// The open requests; left out when there are none.
+        requests: ?[]const RequestView = null,
         api: ?ApiView = null,
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            return writeOmittingNull(self, jw, &.{"api"});
+            return writeOmittingNull(self, jw, &.{ "requests", "api" });
         }
     };
     const aeon_agents = try st.aeons(a);
@@ -1101,12 +1202,14 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
             .queued = queued,
         };
     }
+    const open_requests = try st.openRequests(a);
     var month_buf: [7]u8 = undefined;
     return Stringify.valueAlloc(a, View{
         .seq = st.nextSeq() - 1,
         .archons = archons.items,
         .aeons = aeons,
         .asks = try askViews(a, st),
+        .requests = if (open_requests.len > 0) try requestViews(a, st, open_requests) else null,
         .api = if (bill) |b| .{
             .month = try a.dupe(u8, money.monthKey(&month_buf, b.budget.at)),
             .month_name = money.monthName(b.budget.at.month),

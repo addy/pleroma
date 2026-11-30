@@ -211,3 +211,26 @@ test "sharedDir under dataDir override" {
 
     try testing.expectEqualStrings(want, try paths.sharedDir(arena_state.allocator(), &env));
 }
+
+test "ghPath: PLEROMA_GH first, then a fallback that names gh" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+
+    var env = Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("PLEROMA_GH", "/opt/x/gh");
+    try testing.expectEqualStrings("/opt/x/gh", try paths.ghPath(arena, io, &env));
+
+    var bare = Map.init(testing.allocator);
+    defer bare.deinit();
+    try bare.put("PATH", "");
+    try bare.put("ProgramFiles", "C:\\PF");
+    const got = try paths.ghPath(arena, io, &bare);
+    if (platform.is_windows) {
+        try testing.expectEqualStrings("C:\\PF\\GitHub CLI\\gh.exe", got);
+    } else {
+        try testing.expect(std.mem.endsWith(u8, got, "/gh"));
+    }
+}

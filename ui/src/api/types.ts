@@ -18,20 +18,35 @@ export interface Archon {
   goal: string | null; state: string; state_since_ms: number; unread: number;
   rex_session: string | null; rex_window: string | null; familiars: Familiar[]; codex: CodexEntry[];
 }
-export interface Ask { seq: number; ts: number; archon: string; archon_name: string; agent: string; agent_name: string; kind: string; text: string; choices: string[] }
+export interface Ask { seq: number; ts: number; archon: string; archon_name: string; agent: string; agent_name: string; kind: string; text: string; choices: string[];
+  /** The request an approval ask is about. Absent on every other ask. */
+  request?: number }
 export interface Aeon { id: string; name: string; job: string; kind: string; state: string; state_since_ms: number; rex_session: string | null; rex_window: string | null;
   /** The Familiar he is reviewing, the round he is on, and how many wait behind it. Absent from an older server. */
   reviewing?: string | null; round?: number | null; queued?: number }
 /** The API billing module's tally; absent while the module is off. */
 export interface ApiTally { month: string; month_name: string; spent_usd: number; budget_usd: number; key: boolean }
-export interface StateView { seq: number; archons: Archon[]; asks: Ask[]; aeons?: Aeon[]; api?: ApiTally }
+/** An Archon's gated GitHub action (kind merge, comment, review, push, ...). conditions are a merge's. */
+export interface Request {
+  seq: number; archon: string; archon_name: string; kind: string; repo: string; summary: string; display: string;
+  status: string; head: string | null; conditions: string[]; ask: number | null; detail: string | null; login: string | null;
+  /** What the user wrote when approving; null before any approval or when blank. */
+  note: string | null;
+  /** The pull request or issue number the action names; null when it has none. */
+  number: number | null;
+}
+export interface StateView { seq: number; archons: Archon[]; asks: Ask[]; aeons?: Aeon[]; api?: ApiTally;
+  /** Open and recent requests; absent while there are none. */
+  requests?: Request[] }
 export interface JumpReply { jumped: boolean; session: string | null; message: string }
 export interface CommandReply { events: unknown[]; names: Record<string, string> }
 export type UserCommand =
   | { summon: { name?: string; goal: string; cwd: string; agent?: string; harness?: string } } | { wake: { archon: string } } | { wake_aeon: { aeon: string } }
   | { sleep: { archon?: string } } | { retire: { archon: string; summary?: string } }
   | { pause: { familiar: string } } | { resume: { familiar: string } }
-  | { answer: { ask: number; text: string } } | { dismiss: { ask: number } };
+  | { answer: { ask: number; text: string } } | { dismiss: { ask: number } }
+  | { approval_decide: { ask: number; approve: boolean; conditions?: string[]; note?: string; reason?: string } }
+  | { approval_withdraw: { request: number } };
 
 export interface HarnessInfo {
   name: string;

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { act } from "react";
 import { RGBA } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
-import { Pane, type PaneProps, type Selection } from "./pane";
+import { approveBody, Pane, type PaneProps, type Selection } from "./pane";
 import { buildKameaView, buildView, type ViewModel } from "../view";
 import { kameaPalette, toneColor, ui } from "./theme";
 import { askIcon, codexIcon, engineIcon, linkIcon, mark, stateIcon } from "./icons";
@@ -816,4 +816,13 @@ test("each review phase shows whole on its Familiar's row at 120x30", async () =
     }
     await close(t);
   }
+});
+
+test("the approve dialog shows the body exactly: indentation, tabs, CRs and hidden characters", () => {
+  const d = { kind: "approve" as const, ask: 1, archonName: "A", title: "T", body: "  indented\n\tTabbed\r\nz\u{200B}w \u{202E}rtl", merge: false, conditions: { ci: false, reviewed: false, mergeable: false }, note: "", scroll: 0 };
+  expect(approveBody(d, 40)).toEqual(["  indented", "⇥Tabbed␍", "z\\u{200B}w \\u{202E}rtl"]);
+  // A long line is cut at the width, never reflowed over its indentation.
+  const long = { ...d, body: "    " + "x".repeat(30) };
+  expect(approveBody(long, 20).map((l) => l.length)).toEqual([20, 14]);
+  expect(approveBody(long, 20)[0]!.startsWith("    x")).toBe(true);
 });

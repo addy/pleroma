@@ -390,8 +390,48 @@ test "a review_started's author_dir and review_taken round-trip, and an A3a revi
         try std.testing.expect(std.mem.find(u8, again, "\"author_dir\"") == null);
     }
 
-    // review_taken is the last tag, so every older line decodes to the same tag.
+    // New tags are only ever appended, so every older line decodes to the same tag.
     const tags = std.meta.tags(std.meta.Tag(event.Event));
-    try std.testing.expectEqual(std.meta.Tag(event.Event).review_taken, tags[tags.len - 1]);
-    try std.testing.expectEqual(std.meta.Tag(event.Event).review_started, tags[tags.len - 2]);
+    try std.testing.expectEqual(std.meta.Tag(event.Event).review_taken, tags[tags.len - 4]);
+    try std.testing.expectEqual(std.meta.Tag(event.Event).review_started, tags[tags.len - 5]);
+}
+
+const approval_golden = [_][]const u8{
+    \\{"v":1,"seq":30,"ts":1795802460000,"ev":{"approval_requested":{"archon":"sabaoth","requester":"sabaoth/tests","kind":"merge","repo":"acme/widgets","summary":"merge #12","display":"gh pr merge 12 --squash","action":"{\"pr\":12}","rule":"approve","login":"@work-login","head":"abc123","conditions":["ci","reviewed"]}}}
+    ,
+    \\{"v":1,"seq":31,"ts":1795802460000,"ev":{"approval_decided":{"request":30,"approved":true,"conditions":["ci"],"note":"after lunch"}}}
+    ,
+    \\{"v":1,"seq":32,"ts":1795802460000,"ev":{"approval_decided":{"request":30,"approved":false,"conditions":[],"reason":"not today"}}}
+    ,
+    \\{"v":1,"seq":33,"ts":1795802460000,"ev":{"approval_moved":{"request":30,"to":"waiting","detail":"ci_failed","head":"def456"}}}
+    ,
+    \\{"v":1,"seq":34,"ts":1795802460000,"ev":{"ask_opened":{"archon":"sabaoth","agent":"sabaoth/tests","kind":"approval","text":"merge #12?","choices":[],"request":30}}}
+    ,
+};
+
+fn approvalLines() [approval_golden.len]event.Line {
+    return .{
+        .{ .v = 1, .seq = 30, .ts = ts, .ev = .{ .approval_requested = .{ .archon = "sabaoth", .requester = "sabaoth/tests", .kind = .merge, .repo = "acme/widgets", .summary = "merge #12", .display = "gh pr merge 12 --squash", .action = "{\"pr\":12}", .rule = .approve, .login = "@work-login", .head = "abc123", .conditions = &.{ .ci, .reviewed } } } },
+        .{ .v = 1, .seq = 31, .ts = ts, .ev = .{ .approval_decided = .{ .request = 30, .approved = true, .conditions = &.{.ci}, .note = "after lunch" } } },
+        .{ .v = 1, .seq = 32, .ts = ts, .ev = .{ .approval_decided = .{ .request = 30, .approved = false, .reason = "not today" } } },
+        .{ .v = 1, .seq = 33, .ts = ts, .ev = .{ .approval_moved = .{ .request = 30, .to = .waiting, .detail = "ci_failed", .head = "def456" } } },
+        .{ .v = 1, .seq = 34, .ts = ts, .ev = .{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth/tests", .kind = .approval, .text = "merge #12?", .request = 30 } } },
+    };
+}
+
+test "approval events encode to their golden lines and decode back" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (approvalLines(), approval_golden) |line, want| {
+        try std.testing.expectEqualStrings(want, try event.encode(a, line));
+        try std.testing.expectEqualStrings(want, try event.encode(a, try event.decode(a, want)));
+    }
+}
+
+test "an ask_opened line from before requests decodes with no request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const old = try event.decode(arena.allocator(), golden[9]);
+    try std.testing.expectEqual(@as(?u64, null), old.ev.ask_opened.request);
 }

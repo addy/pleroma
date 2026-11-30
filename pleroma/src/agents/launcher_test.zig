@@ -635,7 +635,7 @@ test "Horos's launch with the folder writes his review settings" {
     try testing.expectEqualStrings(try r.path("data\\adapters\\claude\\aeon-horos-review.json"), named);
     const bytes = try readSettings(&r, rec.argv);
     const shared = try r.path("data\\shared");
-    try testing.expectEqualStrings(try configs.claudeSettingsWith(r.a(), .aeon, exes.pleroma, shared, &.{"C:\\work\\app-rev"}), bytes);
+    try testing.expectEqualStrings(try configs.claudeSettingsWith(r.a(), .aeon, exes.pleroma, shared, &.{"C:\\work\\app-rev"}, null), bytes);
     // The Familiar's folder follows shared, and he is still read-only.
     const dirs_at = std.mem.find(u8, bytes, "\"additionalDirectories\":[").?;
     const folder_at = std.mem.find(u8, bytes[dirs_at..], "\"C:\\\\work\\\\app-rev\"").?;
@@ -648,6 +648,23 @@ test "Horos's launch with the folder writes his review settings" {
     try testing.expect(r.exists("data/adapters/claude/aeon-settings.json"));
     const plain = try r.read("data/adapters/claude/aeon-settings.json");
     try testing.expect(std.mem.find(u8, plain, "app-rev") == null);
+}
+
+test "Horos's review settings carry the approvals gate while it is on" {
+    var rec: RecordingOpener = .{};
+    var r: Rig = undefined;
+    try r.initWith(.{ .attempts_ms = &.{0} }, true, rec.opener());
+    defer r.deinit();
+    defer rec.deinit();
+    try @import("../approvals/config.zig").setSwitch(io, try r.path("data"), true);
+    try r.summon();
+    r.settle();
+    try packReview(&r, "rev", "C:\\work\\app-rev", true);
+    const bytes = try readSettings(&r, rec.argv);
+    const shared = try r.path("data\\shared");
+    const deny = try std.mem.concat(r.a(), []const u8, &.{ &configs.static_deny, try configs.gateFileRules(r.a(), r.data) });
+    try testing.expectEqualStrings(try configs.claudeSettingsWith(r.a(), .aeon, exes.pleroma, shared, &.{"C:\\work\\app-rev"}, .{ .deny = deny }), bytes);
+    try testing.expect(std.mem.find(u8, bytes, "hook claude pre-tool --gated") != null);
 }
 
 test "Horos's stalled launch is retried packet-only, with no review settings" {

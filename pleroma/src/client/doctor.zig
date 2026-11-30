@@ -21,6 +21,8 @@ const qrng = @import("../kamea/qrng.zig");
 const codex = @import("../core/codex.zig");
 const clock = @import("../server/clock.zig");
 const billing_config = @import("../billing/config.zig");
+const approvals_config = @import("../approvals/config.zig");
+const configs = @import("../agents/configs.zig");
 const billing_cli = @import("../billing/cli.zig");
 const apikey = @import("../billing/apikey.zig");
 const money = @import("../billing/money.zig");
@@ -42,6 +44,8 @@ pub const Inputs = struct {
     rex: []const u8,
     claude: []const u8,
     git: []const u8,
+    /// The GitHub CLI approvals runs.
+    gh: []const u8 = "gh",
     /// The data folder serve is asked about, absolute; never created.
     data: []const u8,
     serve_answers: bool,
@@ -317,6 +321,9 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
 
     // api billing: never a fail, and never the key's bytes
     try apiChecks(arena, &list, in);
+    // approvals: never a fail, since it only gates what agents ask for
+    try approvalsChecks(arena, &list, in);
+    try configCheck(arena, &list, in);
     // serve, keys: never a fail, so a stopped Pleroma doesn't make doctor exit 1
     if (in.serve_answers) {
         try list.append(arena, .{ .name = "serve", .status = .ok, .detail = try std.fmt.allocPrint(arena, "answers for {s}", .{in.data}) });
@@ -331,6 +338,46 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
         try list.append(arena, .{ .name = "keys", .status = .warn, .detail = "not running: Ctrl+Shift+J does nothing until pleroma up starts it" });
     }
     return list.toOwnedSlice(arena);
+}
+
+/// The approvals lines: the switch and its rules, then gh while it is on, and the config problem when the rules failed closed.
+fn approvalsChecks(arena: Allocator, list: *std.ArrayList(Check), in: Inputs) !void {
+    const cfg = approvals_config.load(arena, rt.io(), in.data);
+    if (!cfg.on) {
+        try list.append(arena, .{ .name = "approvals", .status = .ok, .detail = "off" });
+        return;
+    }
+    const on_detail = if (cfg.requests) try std.fmt.allocPrint(arena, "on ({d} repo rules)", .{cfg.repos.len}) else "on (gate only \u{2014} requests off)";
+    try list.append(arena, .{ .name = "approvals", .status = .ok, .detail = on_detail });
+    for (cfg.warnings) |w| try list.append(arena, .{ .name = "approvals", .status = .warn, .detail = w });
+    for (cfg.deny_tools) |name| {
+        if (configs.denyToolName(name)) continue;
+        try list.append(arena, .{ .name = "approvals", .status = .warn, .detail = try std.fmt.allocPrint(arena, "deny_tools entry {f} isn't a tool name: agents' settings leave it out", .{std.json.fmt(name, .{})}) });
+    }
+    if (cfg.problem) |p| {
+        try list.append(arena, .{ .name = "approvals", .status = .warn, .detail = try std.fmt.allocPrint(arena, "config problem: {s}; every action needs approval", .{p}) });
+    }
+    switch (try runOne(arena, in.runner, &.{ in.gh, "--version" })) {
+        .ok => |out| try list.append(arena, .{ .name = "gh", .status = .ok, .detail = try std.fmt.allocPrint(arena, "{s} ({s})", .{ in.gh, ghVersion(out) }) }),
+        .failed => |why| try list.append(arena, .{ .name = "gh", .status = .warn, .detail = try std.fmt.allocPrint(arena, "approved actions can't run until gh does (gh {s}: {s}; set PLEROMA_GH)", .{ why, in.gh }) }),
+    }
+}
+
+/// A config.json that can't be parsed: everything read from it (agent_env, harnesses, ui, ...) is then missing.
+fn configCheck(arena: Allocator, list: *std.ArrayList(Check), in: Inputs) !void {
+    _ = config.load(arena, rt.io(), in.data) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try list.append(arena, .{ .name = "config", .status = .warn, .detail = try std.fmt.allocPrint(arena, "config.json can't be read ({t}): agent_env, harnesses and the other settings in it are missing until it is fixed", .{err}) }),
+    };
+}
+
+/// The version in gh's first line, "gh version 2.63.0 (2025-01-08)"; the line itself when it has another shape.
+fn ghVersion(out: []const u8) []const u8 {
+    const line = firstLine(out);
+    const prefix = "gh version ";
+    if (!std.mem.startsWith(u8, line, prefix)) return line;
+    const rest = line[prefix.len..];
+    return rest[0 .. std.mem.findScalar(u8, rest, ' ') orelse rest.len];
 }
 
 /// The API billing module's lines: one while it is off, else the switch, the key and the budget.
@@ -469,6 +516,7 @@ pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
         .rex = try paths.rexPathWith(arena, io, env, cfg.rex),
         .claude = exes.claude,
         .git = exes.git,
+        .gh = paths.ghPath(arena, io, env) catch "gh",
         .data = data,
         .serve_answers = up.serveAnswers(gpa, data),
         .keys_running = up.keysHeld(),

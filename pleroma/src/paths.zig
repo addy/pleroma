@@ -209,6 +209,23 @@ pub fn gitPath(arena: Allocator, io: std.Io, env: *const Map) ![]const u8 {
     }
 }
 
+/// Resolves the GitHub CLI for approvals:
+/// `PLEROMA_GH` -> `PATH` (`gh`) -> Windows `%ProgramFiles%\GitHub CLI\gh.exe` (defaulting
+/// `ProgramFiles` to `C:\Program Files`) or macOS/POSIX Homebrew and /usr/local, defaulting to
+/// `/opt/homebrew/bin/gh`.
+pub fn ghPath(arena: Allocator, io: std.Io, env: *const Map) ![]const u8 {
+    if (nonEmpty(env, "PLEROMA_GH")) |p| return arena.dupe(u8, p);
+    if (try findOnPath(arena, io, env, "gh")) |p| return p;
+    if (platform.is_windows) {
+        return std.fs.path.join(arena, &.{ nonEmpty(env, "ProgramFiles") orelse "C:\\Program Files", "GitHub CLI", "gh.exe" });
+    } else {
+        for ([_][]const u8{ "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh" }) |p| {
+            if (isExecutableFile(io, p)) return arena.dupe(u8, p);
+        }
+        return arena.dupe(u8, "/opt/homebrew/bin/gh");
+    }
+}
+
 fn localAppData(env: *const Map) error{LocalAppDataNotSet}![]const u8 {
     return nonEmpty(env, "LOCALAPPDATA") orelse error.LocalAppDataNotSet;
 }

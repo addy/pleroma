@@ -28,6 +28,8 @@ const agent_stack = @import("../agents/stack.zig");
 const qrng = @import("../kamea/qrng.zig");
 const types = @import("../kamea/types.zig");
 const billing = @import("../billing/module.zig");
+const approvals = @import("../approvals/runner.zig");
+const run_mod = @import("../rex/run.zig");
 
 const Allocator = std.mem.Allocator;
 const Log = log.Log;
@@ -212,6 +214,14 @@ fn run(gpa: Allocator, root: []const u8, port: u16, logger: Log) !u8 {
     defer verify_runner.deinit();
     try hub.addSink(verify_runner.sink());
 
+    // 4c. The approval runner, made even when approvals is off (like the billing module), so
+    // turning it on needs no restart. Making it runs nothing. Its deinit runs after hub.stop().
+    var approval_process: run_mod.ProcessRunner = .{};
+    var approval_runner: approvals.ApprovalRunner = undefined;
+    try approval_runner.init(gpa, &hub, approval_process.runner(), rt.env(), root, shared, logger);
+    defer approval_runner.deinit();
+    try hub.addSink(approval_runner.sink());
+
     // P3: Rex, after P2's sinks so a launch file exists before any tab opens.
     // Torn down after hub.stop() (declared earlier, so its defer runs later).
     const rex_on = rex_stack.enabled(rt.env());
@@ -291,6 +301,10 @@ fn run(gpa: Allocator, root: []const u8, port: u16, logger: Log) !u8 {
     // runner stops before the agents and the Rex stack, and reports nothing then.
     defer verify_runner.stop();
     try verify_runner.start();
+    // Its boot rule settles the requests left running, before HTTP serves. It stops before the
+    // verify runner, and before hub.stop().
+    defer approval_runner.stop();
+    try approval_runner.start();
     var http_ended: std.atomic.Value(bool) = .init(false);
     // Runs after HTTP stops, so no report comes after it, and before hub.stop().
     defer billing_module.flush();

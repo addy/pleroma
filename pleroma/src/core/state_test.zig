@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const event = @import("event.zig");
 const identity = @import("identity.zig");
+const model = @import("model.zig");
 const state_mod = @import("state.zig");
 const State = state_mod.State;
 
@@ -1198,4 +1199,106 @@ test "review_started sets its launch's author_dir, and review_taken marks his re
     try testing.expect(!r.taken);
     try testing.expect(!r.author_dir);
     try testing.expectError(error.BadTransition, f.add(.{ .review_taken = .{ .agent = ra, .round = 1 } }));
+}
+
+fn requested(kind: model.ApprovalKind) event.Event {
+    return .{ .approval_requested = .{ .archon = "sabaoth", .requester = "sabaoth/tests", .kind = kind, .repo = "acme/widgets", .summary = "merge #12", .display = "gh pr merge 12", .action = "{}", .rule = .approve, .login = "@work-login", .head = "abc123", .conditions = &.{ .ci, .reviewed } } };
+}
+
+test "a request lives from pending through a failed CI wait to done" {
+    var st = State.init(testing.allocator);
+    defer st.deinit();
+    var f: Feed = .{ .st = &st };
+    try feedBase(&f);
+    try testing.expectError(error.UnknownAsk, f.add(.{ .approval_moved = .{ .request = 99, .to = .done } }));
+    try testing.expectError(error.UnknownAsk, f.add(.{ .approval_decided = .{ .request = 99, .approved = true } }));
+    try f.add(requested(.merge));
+    const seq = f.seq - 1;
+    const r = st.requestBySeq(seq).?;
+    try testing.expectEqual(model.ApprovalStatus.pending, r.status);
+    try testing.expectEqual(r.ts, r.status_since);
+    try testing.expectEqualStrings("abc123", r.head.?);
+    try testing.expectEqual(@as(usize, 2), r.conditions.len);
+    try testing.expectEqualStrings("@work-login", r.login.?);
+
+    try f.add(.{ .approval_decided = .{ .request = seq, .approved = true, .conditions = &.{.ci}, .note = "after lunch" } });
+    try testing.expectEqual(@as(usize, 1), r.conditions.len);
+    try testing.expectEqualStrings("after lunch", r.note.?);
+
+    try f.add(.{ .approval_moved = .{ .request = seq, .to = .waiting, .head = "def456" } });
+    try testing.expectEqual(model.ApprovalStatus.waiting, r.status);
+    try testing.expectEqualStrings("def456", r.head.?);
+    try testing.expectEqual(t0 + @as(i64, @intCast(f.seq - 1)) * 1000, r.status_since);
+
+    try f.add(.{ .approval_moved = .{ .request = seq, .to = .waiting, .detail = "ci_failed", .head = "fff999" } });
+    try testing.expectEqualStrings("def456", r.head.?);
+    try testing.expectEqualStrings("fff999", r.ci_mailed_head.?);
+    try testing.expectEqualStrings("ci_failed", r.detail.?);
+
+    try f.add(.{ .approval_moved = .{ .request = seq, .to = .done, .detail = "merged" } });
+    try testing.expectEqual(model.ApprovalStatus.done, r.status);
+    try testing.expectEqualStrings("merged", r.detail.?);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 0), (try st.openRequests(arena.allocator())).len);
+}
+
+test "openRequests is oldest first and requestsOf filters by Archon" {
+    var st = State.init(testing.allocator);
+    defer st.deinit();
+    var f: Feed = .{ .st = &st };
+    try feedBase(&f);
+    try f.add(summon("iao", "Iao"));
+    try f.add(requested(.merge));
+    const first = f.seq - 1;
+    try f.add(requested(.comment));
+    const second = f.seq - 1;
+    try f.add(.{ .approval_requested = .{ .archon = "iao", .requester = "iao", .kind = .push, .repo = "me/scratch", .summary = "push", .display = "git push", .action = "{}", .rule = .free } });
+    const third = f.seq - 1;
+    try f.add(.{ .approval_moved = .{ .request = first, .to = .running } });
+    try f.add(.{ .approval_moved = .{ .request = second, .to = .denied } });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const open = try st.openRequests(arena.allocator());
+    try testing.expectEqual(@as(usize, 2), open.len);
+    try testing.expectEqual(first, open[0].seq);
+    try testing.expectEqual(third, open[1].seq);
+    const mine = try st.requestsOf(arena.allocator(), "sabaoth");
+    try testing.expectEqual(@as(usize, 2), mine.len);
+    try testing.expectEqual(second, mine[1].seq);
+    try testing.expect(st.requestBySeq(1) == null);
+}
+
+test "an approval ask links to its request and closing it clears the link" {
+    var st = State.init(testing.allocator);
+    defer st.deinit();
+    var f: Feed = .{ .st = &st };
+    try feedBase(&f);
+    try testing.expectError(error.UnknownAsk, f.add(.{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth/tests", .kind = .approval, .text = "merge?", .request = 99 } }));
+    try f.add(requested(.merge));
+    const seq = f.seq - 1;
+    try f.add(.{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth/tests", .kind = .approval, .text = "merge?", .request = seq } });
+    const ask = f.seq - 1;
+    try testing.expectEqual(@as(?u64, ask), st.requestBySeq(seq).?.ask);
+    try testing.expectEqual(@as(?u64, seq), st.askBySeq(ask).?.request);
+    try f.add(.{ .ask_closed = .{ .ask = ask, .how = .answered } });
+    try testing.expectEqual(@as(?u64, null), st.requestBySeq(seq).?.ask);
+}
+
+test "the snapshot leaves out an ask's request unless it has one" {
+    var st = State.init(testing.allocator);
+    defer st.deinit();
+    var f: Feed = .{ .st = &st };
+    try feedBase(&f);
+    try f.add(.{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth", .kind = .question, .text = "Clerk or Auth.js?" } });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const plain = try snapshot(arena.allocator(), &st);
+    try testing.expect(std.mem.find(u8, plain, "\"request\"") == null);
+    try testing.expect(std.mem.find(u8, plain, "\"answer\":null") != null);
+    try f.add(requested(.merge));
+    const seq = f.seq - 1;
+    try f.add(.{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth/tests", .kind = .approval, .text = "merge?", .request = seq } });
+    const linked = try snapshot(arena.allocator(), &st);
+    try testing.expect(std.mem.find(u8, linked, "\"request\":") != null);
 }

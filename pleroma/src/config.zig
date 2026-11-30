@@ -261,6 +261,42 @@ pub fn parse(arena: Allocator, bytes: []const u8) ParseError!Config {
     return cfg;
 }
 
+/// The `agent_env` pairs for one role as "K=V" strings, in file order. The key is read from `cfg.extra`
+/// (config.json keeps it verbatim). A name that is not [A-Za-z_][A-Za-z0-9_]*, one that starts with
+/// PLEROMA_ (any case), and a value that is not a string are left out; each one's description is added to
+/// `skipped` when given, so the caller can log it. A launch never fails over this key.
+pub fn agentEnv(arena: Allocator, cfg: Config, role: model.Role, skipped: ?*std.ArrayList([]const u8)) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (cfg.extra) |e| {
+        if (!std.mem.eql(u8, e.key, "agent_env")) continue;
+        if (e.value != .object) {
+            if (skipped) |s| try s.append(arena, "agent_env is not an object");
+            continue;
+        }
+        const roles = e.value.object.get(@tagName(role)) orelse continue;
+        if (roles != .object) {
+            if (skipped) |s| try s.append(arena, try std.fmt.allocPrint(arena, "agent_env.{t} is not an object", .{role}));
+            continue;
+        }
+        var it = roles.object.iterator();
+        while (it.next()) |kv| {
+            const k = kv.key_ptr.*;
+            if (!validEnvName(k) or kv.value_ptr.* != .string) {
+                if (skipped) |s| try s.append(arena, try std.fmt.allocPrint(arena, "agent_env.{t}.{s} ignored", .{ role, k }));
+                continue;
+            }
+            try out.append(arena, try std.fmt.allocPrint(arena, "{s}={s}", .{ k, kv.value_ptr.string }));
+        }
+    }
+    return out.items;
+}
+
+fn validEnvName(k: []const u8) bool {
+    if (k.len == 0 or std.ascii.isDigit(k[0])) return false;
+    for (k) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    return !(k.len >= 8 and std.ascii.eqlIgnoreCase(k[0..8], "PLEROMA_"));
+}
+
 fn optNonEmptyStr(arena: Allocator, v: Value) ParseError!?[]const u8 {
     return switch (v) {
         .null => null,

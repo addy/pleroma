@@ -232,7 +232,8 @@ pub fn writeAtomic(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, bytes: []c
     return writeAtomicMode(io, dir, sub_path, bytes, null);
 }
 
-fn writeAtomicMode(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, bytes: []const u8, posix_mode: ?u16) !void {
+/// As writeAtomic, with posix_mode (such as 0o600) set on the file where the OS has modes.
+pub fn writeAtomicMode(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, bytes: []const u8, posix_mode: ?u16) !void {
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{sub_path}) catch return error.NameTooLong;
     errdefer dir.deleteFile(io, tmp) catch {};

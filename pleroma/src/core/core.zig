@@ -113,7 +113,34 @@ pub const Command = union(enum) {
     /// aeon_home: Horos's home, made and trusted by the packer.
     /// fingerprint: the folder's, taken before Horos launches. author_dir: he may read the folder.
     packet_written: struct { agent: []const u8, round: u32, aeon_home: ?[]const u8 = null, failed: ?[]const u8 = null, fingerprint: ?[]const u8 = null, author_dir: bool = false },
+    /// An Archon asks Pleroma to run a gated GitHub action. action is what runs (JSON), display
+    /// what the user sees, summary its one line. serve's preflight sets rule (null: approvals is
+    /// off), login, head, conditions (a merge's defaults), summary, display and refused (why it
+    /// can't be filed); a caller's are dropped (clearPreflightOwned), so a client may leave
+    /// summary and display out.
+    approval_request: struct { kind: model.ApprovalKind, repo: []const u8, summary: []const u8 = "", display: []const u8 = "", action: []const u8, rule: ?model.ApprovalRule = null, login: ?[]const u8 = null, head: ?[]const u8 = null, conditions: []const model.Condition = &.{}, refused: ?[]const u8 = null },
+    /// The user approves or denies a pending request, named by its ask or by its seq.
+    /// conditions: a merge's, in place of the request's defaults. note: an approval's; reason: a denial's.
+    approval_decide: struct { ask: ?u64 = null, request: ?u64 = null, approve: bool, conditions: ?[]const model.Condition = null, note: ?[]const u8 = null, reason: ?[]const u8 = null },
+    /// Its Archon withdraws an open request, or the user revokes it. Not while it runs.
+    approval_withdraw: struct { request: u64 },
+    /// The approval runner reports a request's move. head: the PR's new head, for a move to
+    /// pending. On any other move it may only repeat the approved head, and isn't recorded.
+    /// base: the PR's new base branch, with a move to pending (the head may then be the same).
+    approval_progress: struct { request: u64, to: model.ApprovalStatus, detail: ?[]const u8 = null, head: ?[]const u8 = null, base: ?[]const u8 = null },
 };
+
+/// Clears what serve's preflight fills in on an approval_request, so a caller's values never
+/// reach core: api.zig calls it before preflight runs, and preflight again before it fills them.
+pub fn clearPreflightOwned(req: *@FieldType(Command, "approval_request")) void {
+    req.rule = null;
+    req.login = null;
+    req.head = null;
+    req.conditions = &.{};
+    req.summary = "";
+    req.display = "";
+    req.refused = null;
+}
 
 pub const Effect = union(enum) {
     /// Make sure the Archon's Rex session exists.
@@ -141,6 +168,8 @@ pub const Effect = union(enum) {
     cancel_verify: struct { agent: []const u8 },
     /// Write this round's review packet for Horos, diffing cwd against base. verify: verify.txt's text.
     write_packet: struct { agent: []const u8, round: u32, cwd: []const u8, base: []const u8, verify: []const u8 },
+    /// Run this request's action now: a free request, or one the user approved that doesn't wait.
+    run_approval: struct { request: u64 },
 };
 
 /// One square cell an oracle cast read: its place, value, z and reading.
@@ -202,7 +231,7 @@ const Handler = struct {
             if (me.state == .lost) h.revive = me.id;
         }
         switch (cmd) {
-            .program_status, .bind_rex, .gone, .tick, .nudge_missed, .verify_finished, .switch_billing, .stop_aeons, .packet_written => if (h.caller != .system) return refusedResult(.forbidden, "Only Pleroma itself can do that."),
+            .program_status, .bind_rex, .gone, .tick, .nudge_missed, .verify_finished, .switch_billing, .stop_aeons, .packet_written, .approval_progress => if (h.caller != .system) return refusedResult(.forbidden, "Only Pleroma itself can do that."),
             else => {},
         }
         const verdict: ?Refusal = switch (cmd) {
@@ -237,6 +266,10 @@ const Handler = struct {
             .stop_aeons => try h.stopAeons(),
             .wake_aeons => try h.wakeStoppedAeons(),
             .packet_written => |c| try h.packetWritten(c),
+            .approval_request => |c| try h.approvalRequest(c),
+            .approval_decide => |c| try h.approvalDecide(c),
+            .approval_withdraw => |c| try h.approvalWithdraw(c),
+            .approval_progress => |c| try h.approvalProgress(c),
         };
         if (verdict) |r| return .{ .refused = r };
         // The revive first: a lost Horos's own command that emitted nothing takes him out of
@@ -555,6 +588,7 @@ const Handler = struct {
         if (h.caller != .user) return refusal(.forbidden, "Only the user answers asks.");
         const k = h.state.askBySeq(c.ask) orelse return try h.refuseFmt(.bad_input, "No ask {d}.", .{c.ask});
         if (k.closed != null) return try h.refuseFmt(.bad_input, "Ask {d} is already closed.", .{c.ask});
+        if (k.kind == .approval) return try h.refuseFmt(.bad_input, "Approve or deny it: pleroma approve|deny {d}.", .{c.ask});
         if (k.kind != .question) return refusal(.bad_input, "That ask is a stuck prompt or an alert. Jump to the tab, pause the Familiar, or dismiss it.");
         model.checkLine(c.text, h.ctx.limits.max_line_bytes) catch |err| return switch (err) {
             error.ControlChar => refusal(.bad_input, "Answers are one line, without control characters."),
@@ -571,6 +605,7 @@ const Handler = struct {
         if (h.caller != .user) return refusal(.forbidden, "Only the user dismisses asks.");
         const k = h.state.askBySeq(c.ask) orelse return try h.refuseFmt(.bad_input, "No ask {d}.", .{c.ask});
         if (k.closed != null) return try h.refuseFmt(.bad_input, "Ask {d} is already closed.", .{c.ask});
+        if (k.kind == .approval) return try h.refuseFmt(.bad_input, "Approve or deny it: pleroma approve|deny {d}.", .{c.ask});
         if (k.kind == .question) return refusal(.bad_input, "Questions close with an answer, or when the Archon clears them.");
         try h.emit(.{ .ask_closed = .{ .ask = c.ask, .how = .dismissed } });
         return null;
@@ -1313,6 +1348,16 @@ const Handler = struct {
         else
             try std.fmt.allocPrint(h.arena, "Seal of Completion: codex/{s}/seal.svg", .{id});
         try h.emit(.{ .codex_added = .{ .agent = id, .archon = id, .kind = .result, .text = text } });
+        // Its requests end before its asks close: a pending one is withdrawn, and a merge waiting
+        // on its conditions is cancelled. A running one finishes, and the poller follows a queued
+        // merge to its end; either is cancelled if it would wait or ask again.
+        for (try h.state.requestsOf(h.arena, id)) |r| {
+            switch (r.status) {
+                .pending => try h.emit(.{ .approval_moved = .{ .request = r.seq, .to = .withdrawn } }),
+                .waiting => try h.emit(.{ .approval_moved = .{ .request = r.seq, .to = .cancelled, .detail = "its Archon retired" } }),
+                else => {},
+            }
+        }
         for (try h.state.openAsks(h.arena)) |k| {
             if (k.closed == null and std.mem.eql(u8, k.archon, id)) try h.emit(.{ .ask_closed = .{ .ask = k.seq, .how = .withdrawn } });
         }
@@ -1659,6 +1704,297 @@ const Handler = struct {
         }
     }
 
+    // ---- approvals ---------------------------------------------------------
+
+    /// An Archon's gated GitHub action. A free one runs at once; one that needs the user opens
+    /// an approval ask, which leaves the Archon's state alone: it keeps working while the user
+    /// decides, and the ask isn't its one open question.
+    fn approvalRequest(h: *Handler, c: @FieldType(Command, "approval_request")) Verdict {
+        const me = h.callerAgent() orelse return refusal(.forbidden, "Only Archons make GitHub requests.");
+        switch (me.role) {
+            .archon => {},
+            .familiar => return refusal(.forbidden, "Only Archons make GitHub requests. Send your Archon the exact action with pleroma_send."),
+            .aeon => return refusal(.forbidden, "Only Archons make GitHub requests."),
+        }
+        if (c.refused) |why| return refusal(.bad_state, try h.arena.dupe(u8, why));
+        const rule = c.rule orelse return refusal(.bad_state, "Approvals is off.");
+        if (try h.checkLine("repo", c.repo)) |r| return r;
+        if (try h.checkLine("summary", c.summary)) |r| return r;
+        if (try h.checkText("display", c.display)) |r| return r;
+        if (try h.checkText("action", c.action)) |r| return r;
+        if (c.login) |l| if (try h.checkLine("login", l)) |r| return r;
+        if (c.head) |hd| if (!isCommitId(hd)) return refusal(.bad_input, "head must be a commit id: 4 to 64 hex characters.");
+        if (c.kind == .merge and c.head == null) return refusal(.bad_input, "A merge request needs the PR's head.");
+        const cap = h.ctx.limits.open_requests_per_archon;
+        var open: usize = 0;
+        for (try h.state.requestsOf(h.arena, me.id)) |r| {
+            if (model.approvalOpen(r.status)) open += 1;
+        }
+        if (open >= cap) return try h.refuseFmt(.limit, "You have {d} open requests (limit {d}). Wait for one to finish, or withdraw one with pleroma_withdraw.", .{ open, cap });
+        const id = me.id;
+        try h.emit(.{ .approval_requested = .{
+            .archon = id,
+            .requester = id,
+            .kind = c.kind,
+            .repo = c.repo,
+            .summary = c.summary,
+            .display = c.display,
+            .action = c.action,
+            .rule = rule,
+            .login = c.login,
+            .head = c.head,
+            .conditions = c.conditions,
+        } });
+        // Read from the line itself: a lost caller's revive is emitted before it.
+        const seq = h.events.items[h.events.items.len - 1].seq;
+        switch (rule) {
+            .free => try h.runRequest(seq),
+            .approve => try h.approvalAsk(seq, c.summary),
+        }
+        return null;
+    }
+
+    /// The user's answer to a pending request, named by its approval ask or by its seq. An
+    /// approved merge waits on its conditions (the user's, else the request's defaults); any
+    /// other approved request runs; a denied one ends. The Archon is told each time.
+    fn approvalDecide(h: *Handler, c: @FieldType(Command, "approval_decide")) Verdict {
+        if (h.caller != .user) return refusal(.forbidden, "Only the user approves or denies requests.");
+        const seq = if (c.ask) |ask_seq| blk: {
+            const k = h.state.askBySeq(ask_seq) orelse return try h.refuseFmt(.bad_input, "No ask {d}.", .{ask_seq});
+            if (k.kind != .approval or k.request == null) return try h.refuseFmt(.bad_input, "Ask {d} isn't an approval ask.", .{ask_seq});
+            if (k.closed != null) return try h.refuseFmt(.bad_input, "Ask {d} is already closed.", .{ask_seq});
+            if (c.request) |want| if (want != k.request.?) return try h.refuseFmt(.bad_input, "Ask {d} is about request {d}, not {d}.", .{ ask_seq, k.request.?, want });
+            break :blk k.request.?;
+        } else c.request orelse return refusal(.bad_input, "Name the ask or the request to decide.");
+        const r = h.state.requestBySeq(seq) orelse return try h.refuseFmt(.bad_input, "No request {d}.", .{seq});
+        if (r.status != .pending) return try h.refuseFmt(.bad_state, "Request {d} is {t}; there is nothing to decide.", .{ seq, r.status });
+        // A blank note or reason is none.
+        const given_note = if (c.approve) blankNull(c.note) else null;
+        const reason = if (c.approve) null else blankNull(c.reason);
+        if (given_note) |n| if (try h.checkText("note", n)) |rf| return rf;
+        if (reason) |why| if (try h.checkText("reason", why)) |rf| return rf;
+        const merge = r.kind == .merge;
+        // approval_decided replaces the request's conditions and note, so a bare approval writes
+        // them back: the defaults (conditions are a merge's alone), and the note of an earlier
+        // approval when the user approves a new head.
+        const conditions: []const model.Condition = if (c.approve and merge) c.conditions orelse r.conditions else &.{};
+        const note = if (c.approve) given_note orelse r.note else null;
+        if (r.ask) |k| try h.emit(.{ .ask_closed = .{ .ask = k, .how = .answered, .answer = if (c.approve) "approved" else "denied" } });
+        try h.emit(.{ .approval_decided = .{ .request = seq, .approved = c.approve, .conditions = conditions, .note = note, .reason = reason } });
+        var text: std.ArrayList(u8) = .empty;
+        if (!c.approve) {
+            try h.emit(.{ .approval_moved = .{ .request = seq, .to = .denied, .detail = reason } });
+            try text.print(h.arena, "The user denied request {d} ({s}).", .{ seq, r.summary });
+            if (reason) |why| try text.print(h.arena, " Their reason: {s}", .{why});
+            try text.appendSlice(h.arena, "\nTo change it, send a new request.");
+        } else if (merge) {
+            try h.emit(.{ .approval_moved = .{ .request = seq, .to = .waiting } });
+            try text.print(h.arena, "The user approved request {d} ({s}).", .{ seq, r.summary });
+            const at = if (r.head) |hd| try std.fmt.allocPrint(h.arena, " on {s}", .{short(hd)}) else "";
+            if (conditions.len == 0) {
+                try text.print(h.arena, " Pleroma merges it{s} at its next check.", .{at});
+            } else {
+                try text.print(h.arena, " Pleroma merges it once these hold{s}: ", .{at});
+                for (conditions, 0..) |cond, i| {
+                    if (i > 0) try text.appendSlice(h.arena, ", ");
+                    try text.appendSlice(h.arena, conditionWord(cond));
+                }
+                try text.appendSlice(h.arena, ". A new push spends the approval.");
+            }
+        } else {
+            try h.runRequest(seq);
+            try text.print(h.arena, "The user approved request {d} ({s}). Pleroma is running it; the result comes by mail.", .{ seq, r.summary });
+        }
+        if (note) |n| try text.print(h.arena, "\nTheir note: {s}", .{n});
+        try h.mailArchon(r.archon, text.items);
+        return null;
+    }
+
+    /// Its Archon withdraws an open request, or the user revokes it (cancelled, and the Archon is
+    /// told). Its open ask closes. A running request can't be stopped. A queued merge only the
+    /// user revokes: Pleroma stops following it, and GitHub's queue is theirs to clear.
+    fn approvalWithdraw(h: *Handler, c: @FieldType(Command, "approval_withdraw")) Verdict {
+        const r = h.state.requestBySeq(c.request) orelse return try h.refuseFmt(.bad_input, "No request {d}.", .{c.request});
+        const by_user = switch (h.caller) {
+            .user => true,
+            .agent => |id| if (std.mem.eql(u8, id, r.archon)) false else return try h.refuseFmt(.forbidden, "Request {d} isn't yours.", .{c.request}),
+            .system => return refusal(.forbidden, "Only the request's Archon or the user withdraws it."),
+        };
+        switch (r.status) {
+            .pending, .waiting => {},
+            .queued => if (!by_user) return try h.refuseFmt(.bad_state, "{s} is in GitHub's merge queue; remove it there.", .{try h.prLabel(r)}),
+            .running => return try h.refuseFmt(.bad_state, "Request {d} is running and can't be withdrawn. Its result comes by mail.", .{c.request}),
+            else => return try h.refuseFmt(.bad_state, "Request {d} is {t}: it is no longer open.", .{ c.request, r.status }),
+        }
+        const was_queued = r.status == .queued;
+        if (r.ask) |k| try h.emit(.{ .ask_closed = .{ .ask = k, .how = .withdrawn } });
+        if (by_user) {
+            const detail = if (was_queued) queued_revoked else "revoked by the user";
+            try h.emit(.{ .approval_moved = .{ .request = c.request, .to = .cancelled, .detail = detail } });
+            const mail = if (was_queued)
+                try std.fmt.allocPrint(h.arena, "The user revoked request {d} ({s}): {s}.", .{ c.request, r.summary, queued_revoked })
+            else
+                try std.fmt.allocPrint(h.arena, "The user revoked request {d} ({s}).", .{ c.request, r.summary });
+            try h.mailArchon(r.archon, mail);
+        } else {
+            try h.emit(.{ .approval_moved = .{ .request = c.request, .to = .withdrawn } });
+        }
+        return null;
+    }
+
+    /// The approval runner's report of a request's move. Only the lifecycle's moves are
+    /// accepted, so a runner that lost a race (the user revoked a waiting merge) is refused and
+    /// runs nothing. The Archon is mailed on each outcome; done and failed add a Codex line.
+    fn approvalProgress(h: *Handler, c: @FieldType(Command, "approval_progress")) Verdict {
+        const r = h.state.requestBySeq(c.request) orelse return try h.refuseFmt(.bad_input, "No request {d}.", .{c.request});
+        // A failure's stderr tail may be empty. std.json writes a non-UTF-8 slice as an array of numbers.
+        if (c.detail) |d| if (d.len > h.ctx.limits.max_text_bytes or !std.unicode.utf8ValidateSlice(d)) {
+            return try h.refuseFmt(.bad_input, "detail must be UTF-8, at most {d} bytes.", .{h.ctx.limits.max_text_bytes});
+        };
+        if (c.head) |hd| if (!isCommitId(hd)) return refusal(.bad_input, "head must be a commit id: 4 to 64 hex characters.");
+        // Only a move to pending brings a new base (the PR's base changed), as it brings a new head.
+        if (c.base) |b| {
+            if (c.to != .pending) return refusal(.bad_input, "Only a move to pending takes a new base.");
+            if (try h.checkLine("base", b)) |r_| return r_;
+        }
+        const ci_failed = std.mem.eql(u8, c.detail orelse "", "ci_failed");
+        if (!approvalMove(r.kind, r.status, c.to, ci_failed)) {
+            return try h.refuseFmt(.bad_state, "Request {d} can't move from {t} to {t}.", .{ c.request, r.status, c.to });
+        }
+        // Only a move to pending brings a new head, and asks the user about it. Any other move
+        // may only repeat the approved head, so no move of the runner's changes what was approved.
+        if (c.to == .pending and c.head == null) return refusal(.bad_input, "A new head is needed to ask again.");
+        if (c.to != .pending) if (c.head) |hd| {
+            const same = if (r.head) |approved| std.mem.eql(u8, approved, hd) else false;
+            if (!same) return try h.refuseFmt(.bad_state, "Request {d} is for head {s}, not {s}: only a move to pending takes a new head.", .{ c.request, short(r.head orelse "none"), short(hd) });
+        };
+        const seq = r.seq;
+        const archon_id = r.archon;
+        const where = try h.prLabel(r);
+        const detail = c.detail orelse "";
+        // A pending merge ends when its PR merges or closes while the user is asked: its ask closes.
+        if (r.status == .pending and (c.to == .done or c.to == .cancelled)) if (r.ask) |k| {
+            try h.emit(.{ .ask_closed = .{ .ask = k, .how = .withdrawn } });
+        };
+        // A merge whose Archon retired doesn't wait or ask again: it ends here, with no ask.
+        if ((c.to == .waiting or c.to == .pending) and h.state.get(archon_id).?.state == .retired) {
+            try h.emit(.{ .approval_moved = .{ .request = seq, .to = .cancelled, .detail = "its Archon retired" } });
+            return null;
+        }
+        switch (c.to) {
+            .waiting => if (r.status == .waiting) {
+                // A failed CI run on the approved head: the Archon hears once per head.
+                const head = r.head orelse return refusal(.bad_input, "A failed CI run needs the head it failed on.");
+                if (r.ci_mailed_head) |mailed| if (std.mem.eql(u8, mailed, head)) return null;
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .waiting, .detail = "ci_failed", .head = head } });
+                try h.mailArchon(archon_id, try std.fmt.allocPrint(h.arena, "CI failed on {s} at {s}; the approval stands until a new push.", .{ where, short(head) }));
+            } else {
+                // A merge GitHub refused while the PR stays open (detail: GitHub's reason) waits
+                // again; so does one recovered at boot (no detail), or taken out of a merge queue.
+                const from = r.status;
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .waiting, .detail = c.detail } });
+                const reason = std.mem.trimEnd(u8, detail, " \t\r\n.");
+                if (from == .running and reason.len > 0) {
+                    try h.mailArchon(archon_id, try std.fmt.allocPrint(h.arena, "GitHub refused the merge of {s}: {s}. The approval stands.", .{ where, reason }));
+                } else if (from == .queued) {
+                    var text: std.ArrayList(u8) = .empty;
+                    try text.print(h.arena, "{s} left the merge queue (request {d}); it waits on its conditions again.", .{ where, seq });
+                    if (detail.len > 0) try text.print(h.arena, "\n{s}", .{detail});
+                    try h.mailArchon(archon_id, text.items);
+                }
+            },
+            .pending => {
+                // A new head spends the approval: the user is asked again about what changed. So
+                // does a new base with the same head, the change in the detail.
+                const new = c.head.?;
+                const old = short(r.head orelse "");
+                const same_head = if (r.head) |hd| std.mem.eql(u8, hd, new) else false;
+                var ask_text: []const u8 = undefined;
+                var mail: []const u8 = undefined;
+                if (same_head) {
+                    const change = std.mem.trimEnd(u8, if (detail.len > 0) detail else "the pull request changed", " \t\r\n.");
+                    ask_text = try std.fmt.allocPrint(h.arena, "{s}: {s}. Approve it again?", .{ where, change });
+                    mail = try std.fmt.allocPrint(h.arena, "{s}: {s} since the user approved it, so that approval is spent; the user is asked again (request {d}).", .{ where, change, seq });
+                } else {
+                    ask_text = try std.fmt.allocPrint(h.arena, "{s}: new commits since you approved ({s}..{s}). Approve the new head?", .{ where, old, short(new) });
+                    mail = try std.fmt.allocPrint(h.arena, "{s} has new commits since the user approved it ({s}..{s}), so that approval is spent; the user is asked again (request {d}).", .{ where, old, short(new), seq });
+                }
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .pending, .detail = c.detail, .head = new, .base = c.base } });
+                try h.approvalAsk(seq, ask_text);
+                try h.mailArchon(archon_id, mail);
+            },
+            // The poller runs the merge itself once this move is accepted: no run_approval.
+            .running => try h.emit(.{ .approval_moved = .{ .request = seq, .to = .running, .detail = c.detail } }),
+            .queued => {
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .queued, .detail = c.detail } });
+                try h.mailArchon(archon_id, try std.fmt.allocPrint(h.arena, "{s} is in the merge queue (request {d}). Mail comes when it merges or leaves the queue.", .{ where, seq }));
+            },
+            .done, .failed => {
+                const word: []const u8 = if (c.to == .done) "done" else "failed";
+                const summary = r.summary;
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = c.to, .detail = c.detail } });
+                const entry = if (detail.len > 0)
+                    try std.fmt.allocPrint(h.arena, "Request {d} {s}: {s} · {s}", .{ seq, word, summary, firstLine(detail) })
+                else
+                    try std.fmt.allocPrint(h.arena, "Request {d} {s}: {s}", .{ seq, word, summary });
+                try h.emit(.{ .codex_added = .{ .agent = archon_id, .archon = archon_id, .kind = .result, .text = entry } });
+                const mail = if (detail.len > 0)
+                    try std.fmt.allocPrint(h.arena, "Request {d} {s}: {s}\n{s}", .{ seq, word, summary, detail })
+                else
+                    try std.fmt.allocPrint(h.arena, "Request {d} {s}: {s}", .{ seq, word, summary });
+                try h.mailArchon(archon_id, mail);
+            },
+            .cancelled => {
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .cancelled, .detail = c.detail } });
+                const why = if (detail.len > 0) detail else "no reason given";
+                try h.mailArchon(archon_id, try std.fmt.allocPrint(h.arena, "Request {d} was cancelled ({s}): {s}", .{ seq, why, r.summary }));
+            },
+            .unknown => {
+                // Serve stopped while it ran (no detail), or its command was stopped (the detail
+                // says why): it isn't run again. The user checks what happened.
+                const why = std.mem.trimEnd(u8, detail, " \t\r\n.");
+                const alert = if (why.len > 0)
+                    try std.fmt.allocPrint(h.arena, "Pleroma can't tell whether request {d} ({s}) happened: {s}. Check whether it did.", .{ seq, r.summary, why })
+                else
+                    try std.fmt.allocPrint(h.arena, "Pleroma stopped while it was running request {d} ({s}). Check whether it happened.", .{ seq, r.summary });
+                const mail = if (why.len > 0)
+                    try std.fmt.allocPrint(h.arena, "Pleroma can't tell whether request {d} ({s}) happened: {s}. The user is asked to check; it won't be run again.", .{ seq, r.summary, why })
+                else
+                    try std.fmt.allocPrint(h.arena, "Pleroma stopped while it was running request {d} ({s}), so it may or may not have happened. The user is asked to check; it won't be run again.", .{ seq, r.summary });
+                try h.emit(.{ .approval_moved = .{ .request = seq, .to = .unknown, .detail = c.detail } });
+                try h.emit(.{ .ask_opened = .{ .archon = archon_id, .agent = archon_id, .kind = .alert, .text = alert, .request = seq } });
+                try h.mailArchon(archon_id, mail);
+            },
+            // approvalMove refuses these.
+            .denied, .withdrawn => unreachable,
+        }
+        return null;
+    }
+
+    /// The request goes to running, and the approval runner runs it.
+    fn runRequest(h: *Handler, seq: u64) Error!void {
+        try h.emit(.{ .approval_moved = .{ .request = seq, .to = .running } });
+        try h.effect(.{ .run_approval = .{ .request = seq } });
+    }
+
+    /// An approval ask about the request, filed under its Archon, with no state change.
+    fn approvalAsk(h: *Handler, seq: u64, text: []const u8) Error!void {
+        const archon_id = h.state.requestBySeq(seq).?.archon;
+        try h.emit(.{ .ask_opened = .{ .archon = archon_id, .agent = archon_id, .kind = .approval, .text = text, .request = seq } });
+    }
+
+    /// "acme/widgets #12" for a request whose action names a pull request, else its repo.
+    fn prLabel(h: *Handler, r: *const state_mod.Request) Error![]const u8 {
+        const n = prNumber(h.arena, r.action) orelse return r.repo;
+        return std.fmt.allocPrint(h.arena, "{s} #{d}", .{ r.repo, n });
+    }
+
+    /// Mail from pleroma to an Archon, and the nudge to read it.
+    fn mailArchon(h: *Handler, archon_id: []const u8, text: []const u8) Error!void {
+        try h.emit(.{ .mail_sent = .{ .from = model.system_sender, .to = archon_id, .text = text } });
+        try h.effect(.{ .notify_mail = .{ .agent = archon_id } });
+    }
+
     // ---- closing tabs and sessions ---------------------------------------
 
     /// A Familiar's tab closes, or its whole session when its Archon sleeps
@@ -1824,10 +2160,11 @@ const Handler = struct {
         }
     }
 
-    /// Closes the agent's open asks of one kind (by the asking agent).
+    /// Closes the agent's open asks of one kind (by the asking agent). An ask about a request (the
+    /// alert for one serve stopped while it ran) stays: it is about the request, not the agent.
     fn closeAsks(h: *Handler, agent_id: []const u8, kind: model.AskKind, how: model.AskClose) Error!void {
         for (try h.state.openAsks(h.arena)) |k| {
-            if (k.closed == null and k.kind == kind and std.mem.eql(u8, k.agent, agent_id)) {
+            if (k.closed == null and k.kind == kind and k.request == null and std.mem.eql(u8, k.agent, agent_id)) {
                 try h.emit(.{ .ask_closed = .{ .ask = k.seq, .how = how } });
             }
         }
@@ -2016,6 +2353,71 @@ fn isCommitId(s: []const u8) bool {
     return true;
 }
 
+/// Why a queued merge the user revoked is cancelled.
+const queued_revoked = "no longer followed by Pleroma; if it is still in GitHub's merge queue, remove it there";
+
+/// The approval lifecycle's moves the runner may report. Only a merge waits or queues, a
+/// waiting merge stays waiting only for a failed CI run, and a pending one ends only when its PR
+/// merges or closes.
+fn approvalMove(kind: model.ApprovalKind, from: model.ApprovalStatus, to: model.ApprovalStatus, ci_failed: bool) bool {
+    return switch (from) {
+        .running => switch (to) {
+            .done, .failed, .unknown => true,
+            .waiting, .queued => kind == .merge,
+            else => false,
+        },
+        .waiting => switch (to) {
+            .waiting => ci_failed,
+            .running, .pending, .cancelled, .done, .queued => true,
+            else => false,
+        },
+        .queued => switch (to) {
+            .done, .waiting, .cancelled => true,
+            else => false,
+        },
+        // The poller follows a merge while the user is asked: its PR may merge or close.
+        .pending => switch (to) {
+            .done, .cancelled => kind == .merge,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// The pull request an action names in its top-level "pr", or null.
+fn prNumber(arena: Allocator, action: []const u8) ?u64 {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena, action, .{}) catch return null;
+    if (v != .object) return null;
+    return switch (v.object.get("pr") orelse return null) {
+        .integer => |n| if (n > 0) @as(u64, @intCast(n)) else null,
+        else => null,
+    };
+}
+
+/// null for a missing or all-blank text.
+fn blankNull(s: ?[]const u8) ?[]const u8 {
+    const text = s orelse return null;
+    return if (std.mem.trim(u8, text, &std.ascii.whitespace).len == 0) null else text;
+}
+
+/// A commit id's first 7 characters, as people read it.
+fn short(sha: []const u8) []const u8 {
+    return sha[0..@min(sha.len, 7)];
+}
+
+fn firstLine(text: []const u8) []const u8 {
+    return text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len];
+}
+
+/// How a merge condition reads in mail.
+fn conditionWord(c: model.Condition) []const u8 {
+    return switch (c) {
+        .ci => "CI green",
+        .reviewed => "reviewed",
+        .mergeable => "mergeable",
+    };
+}
+
 fn refusal(code: Code, message: []const u8) ?Refusal {
     return .{ .code = code, .message = message };
 }
@@ -2058,8 +2460,8 @@ fn poolList(arena: Allocator) ![]const u8 {
     return std.mem.join(arena, ", ", &model.archon_pool);
 }
 
-/// Copies every string in an event into the arena, so the Outcome doesn't
-/// point into the caller's command.
+/// Copies every string (and a merge's conditions) in an event into the arena, so the
+/// Outcome doesn't point into the caller's command.
 fn dupeEvent(arena: Allocator, ev: event.Event) !event.Event {
     switch (ev) {
         inline else => |payload, tag| {
@@ -2075,6 +2477,8 @@ fn dupeEvent(arena: Allocator, ev: event.Event) !event.Event {
                     const out = try arena.alloc([]const u8, src.len);
                     for (src, out) |s, *o| o.* = try arena.dupe(u8, s);
                     @field(copy, name) = out;
+                } else if (F == []const model.Condition) {
+                    @field(copy, name) = try arena.dupe(model.Condition, @field(payload, name));
                 }
             }
             return @unionInit(event.Event, @tagName(tag), copy);

@@ -5069,3 +5069,805 @@ test "Horos's launches for a review carry its folder: a loss's relaunch, and a w
         try expectReplays(&s);
     }
 }
+
+// approvals
+
+const merge_action = "{\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"pr\":12,\"method\":\"squash\"}";
+const comment_action = "{\"kind\":\"comment\",\"repo\":\"acme/widgets\",\"number\":12,\"body\":\"Fixed in 3f2a9c1.\\n\"}";
+const merge_summary = "Merge acme/widgets #12 · squash · \"Retry uploads on 502\" +84 −12 · as @work-login";
+const comment_summary = "Comment on acme/widgets #12 · as @work-login";
+const head1 = "3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a";
+const head2 = "9be01d4c41a7f2e3d4c5b6a7f8e9d0c1b2a3f4e5";
+const every_condition = [_]model.Condition{ .ci, .reviewed, .mergeable };
+const by_sabaoth: routing.Caller = .{ .agent = "sabaoth" };
+
+/// A squash merge of acme/widgets #12 at head1 under rule, with every condition as its default.
+fn mergeRequest(rule: ?model.ApprovalRule) core.Command {
+    return .{ .approval_request = .{
+        .kind = .merge,
+        .repo = "acme/widgets",
+        .summary = merge_summary,
+        .display = "Merge acme/widgets #12 · squash\n\"Retry uploads on 502\"  +84 −12",
+        .action = merge_action,
+        .rule = rule,
+        .login = "work-login",
+        .head = head1,
+        .conditions = &every_condition,
+    } };
+}
+
+/// A comment on acme/widgets #12 under rule.
+fn commentRequest(rule: ?model.ApprovalRule) core.Command {
+    return .{ .approval_request = .{
+        .kind = .comment,
+        .repo = "acme/widgets",
+        .summary = comment_summary,
+        .display = "Reply on acme/widgets #12\nFixed in 3f2a9c1.\n",
+        .action = comment_action,
+        .rule = rule,
+        .login = "work-login",
+    } };
+}
+
+/// The seq of the request an outcome filed.
+fn requestSeq(o: core.Outcome) u64 {
+    for (o.events) |l| if (l.ev == .approval_requested) return l.seq;
+    @panic("no approval_requested");
+}
+
+/// The seq of the ask an outcome opened.
+fn askSeq(o: core.Outcome) u64 {
+    for (o.events) |l| if (l.ev == .ask_opened) return l.seq;
+    @panic("no ask_opened");
+}
+
+/// The one mail pleroma sent in an outcome, or null when it sent none.
+fn systemMail(o: core.Outcome) !?event.MailSent {
+    var found: ?event.MailSent = null;
+    for (o.events) |l| {
+        if (l.ev != .mail_sent or !std.mem.eql(u8, l.ev.mail_sent.from, model.system_sender)) continue;
+        try testing.expect(found == null);
+        found = l.ev.mail_sent;
+    }
+    return found;
+}
+
+/// The first approval_moved of an outcome.
+fn moved(o: core.Outcome) event.ApprovalMoved {
+    for (o.events) |l| if (l.ev == .approval_moved) return l.ev.approval_moved;
+    @panic("no approval_moved");
+}
+
+fn progress(f: *Fixture, seq: u64, to: model.ApprovalStatus, detail: ?[]const u8, head: ?[]const u8) !core.Outcome {
+    return f.ok(.system, .{ .approval_progress = .{ .request = seq, .to = to, .detail = detail, .head = head } });
+}
+
+/// Sabaoth files the merge and the user approves it with conditions (the defaults when null):
+/// the request waits on them.
+fn waitingMerge(f: *Fixture, conditions: ?[]const model.Condition) !u64 {
+    const o = try f.ok(by_sabaoth, mergeRequest(.approve));
+    _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(o), .approve = true, .conditions = conditions } });
+    return requestSeq(o);
+}
+
+fn statusOf(f: *Fixture, seq: u64) model.ApprovalStatus {
+    return f.st.requestBySeq(seq).?.status;
+}
+
+test "a free request runs at once" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, commentRequest(.free));
+    try testing.expectEqual(@as(usize, 2), o.events.len);
+    const seq = o.events[0].seq;
+    const req = o.events[0].ev.approval_requested;
+    try testing.expectEqualStrings("sabaoth", req.archon);
+    try testing.expectEqualStrings("sabaoth", req.requester);
+    try testing.expectEqual(model.ApprovalKind.comment, req.kind);
+    try testing.expectEqual(model.ApprovalRule.free, req.rule);
+    try testing.expectEqualStrings(comment_action, req.action);
+    try testing.expectEqualStrings("work-login", req.login.?);
+    try testing.expectEqual(seq, o.events[1].ev.approval_moved.request);
+    try testing.expectEqual(model.ApprovalStatus.running, o.events[1].ev.approval_moved.to);
+    try testing.expectEqual(@as(usize, 1), o.effects.len);
+    try testing.expectEqual(seq, o.effects[0].run_approval.request);
+    try testing.expectEqual(model.ApprovalStatus.running, statusOf(&f, seq));
+    try testing.expectEqual(@as(usize, 0), (try f.st.openAsks(try f.arena())).len);
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+}
+
+test "a request's text is checked" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    var two = commentRequest(.free);
+    two.approval_request.summary = "two\nlines";
+    try f.no(by_sabaoth, two, .bad_input);
+    var empty = commentRequest(.free);
+    empty.approval_request.action = " ";
+    try f.no(by_sabaoth, empty, .bad_input);
+    var long = commentRequest(.free);
+    const big = try (try f.arena()).alloc(u8, (model.Limits{}).max_text_bytes + 1);
+    @memset(big, 'x');
+    long.approval_request.display = big;
+    try f.no(by_sabaoth, long, .bad_input);
+    var flag = mergeRequest(.approve);
+    flag.approval_request.head = "--force";
+    try f.no(by_sabaoth, flag, .bad_input);
+    var headless = mergeRequest(.approve);
+    headless.approval_request.head = null;
+    const r = try f.refusal(by_sabaoth, headless, .bad_input);
+    try testing.expectEqualStrings("A merge request needs the PR's head.", r.message);
+}
+
+test "an approve request opens an approval ask and leaves the Archon working" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, mergeRequest(.approve));
+    try testing.expectEqual(@as(usize, 2), o.events.len);
+    const seq = o.events[0].seq;
+    try testing.expectEqualSlices(model.Condition, &every_condition, o.events[0].ev.approval_requested.conditions);
+    try testing.expectEqualStrings(head1, o.events[0].ev.approval_requested.head.?);
+    const k = o.events[1].ev.ask_opened;
+    try testing.expectEqual(model.AskKind.approval, k.kind);
+    try testing.expectEqualStrings("sabaoth", k.archon);
+    try testing.expectEqualStrings("sabaoth", k.agent);
+    try testing.expectEqualStrings(merge_summary, k.text);
+    try testing.expectEqual(seq, k.request.?);
+    try testing.expectEqual(@as(usize, 0), countTag(o.effects, .run_approval));
+    try testing.expectEqual(@as(usize, 0), countTag(o.effects, .set_title));
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+    const r = f.st.requestBySeq(seq).?;
+    try testing.expectEqual(model.ApprovalStatus.pending, r.status);
+    try testing.expectEqual(o.events[1].seq, r.ask.?);
+
+    // It isn't the Archon's one open question: it can still ask, and that moves it to asking.
+    const q = try f.ok(by_sabaoth, .{ .ask = .{ .text = "Which branch should the fix go to?" } });
+    try testing.expectEqual(model.AgentState.asking, f.st.get("sabaoth").?.state);
+    // Answering the question takes it back to working and leaves the approval ask open.
+    _ = try f.ok(.user, .{ .answer = .{ .ask = askSeq(q), .text = "main" } });
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+    try testing.expect(f.st.askBySeq(o.events[1].seq).?.closed == null);
+
+    // An idle Archon stays idle.
+    try f.move("sabaoth", .idle);
+    _ = try f.ok(by_sabaoth, commentRequest(.approve));
+    try testing.expectEqual(model.AgentState.idle, f.st.get("sabaoth").?.state);
+
+    // A lost Archon's request revives it first; the ask still names the request's own seq.
+    try f.move("sabaoth", .lost);
+    const again = try f.ok(by_sabaoth, commentRequest(.approve));
+    try testing.expect(again.events[0].ev == .state_changed);
+    try testing.expect(again.events[1].ev == .approval_requested);
+    try testing.expectEqual(again.events[1].seq, again.events[2].ev.ask_opened.request.?);
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+}
+
+test "a Familiar can't request" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    _ = try f.spawn("sabaoth", "fix-auth", .claude);
+    const r = try f.refusal(.{ .agent = "sabaoth/fix-auth" }, commentRequest(.free), .forbidden);
+    try testing.expectEqualStrings("Only Archons make GitHub requests. Send your Archon the exact action with pleroma_send.", r.message);
+    try f.no(.user, commentRequest(.free), .forbidden);
+    try f.no(.system, commentRequest(.free), .forbidden);
+}
+
+test "off refuses" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const off = try f.refusal(by_sabaoth, commentRequest(null), .bad_state);
+    try testing.expectEqualStrings("Approvals is off.", off.message);
+    // Preflight's reason is the refusal, whatever the rule.
+    var cmd = mergeRequest(.free);
+    cmd.approval_request.refused = "gh: no pull requests found for acme/widgets #12";
+    const pre = try f.refusal(by_sabaoth, cmd, .bad_state);
+    try testing.expectEqualStrings("gh: no pull requests found for acme/widgets #12", pre.message);
+}
+
+test "approving a merge waits with the defaults" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const seq = requestSeq(o);
+    const ask = askSeq(o);
+    const decide: core.Command = .{ .approval_decide = .{ .ask = ask, .approve = true, .note = "Squash is fine." } };
+    try f.no(by_sabaoth, decide, .forbidden);
+    try f.no(.system, decide, .forbidden);
+    const d = try f.ok(.user, decide);
+    try testing.expectEqual(@as(usize, 4), d.events.len);
+    const closed = d.events[0].ev.ask_closed;
+    try testing.expectEqual(ask, closed.ask);
+    try testing.expectEqual(model.AskClose.answered, closed.how);
+    try testing.expectEqualStrings("approved", closed.answer.?);
+    const dec = d.events[1].ev.approval_decided;
+    try testing.expectEqual(seq, dec.request);
+    try testing.expect(dec.approved);
+    try testing.expectEqualSlices(model.Condition, &every_condition, dec.conditions);
+    try testing.expectEqualStrings("Squash is fine.", dec.note.?);
+    try testing.expectEqual(model.ApprovalStatus.waiting, d.events[2].ev.approval_moved.to);
+    const mail = d.events[3].ev.mail_sent;
+    try testing.expectEqualStrings(model.system_sender, mail.from);
+    try testing.expectEqualStrings("sabaoth", mail.to);
+    try testing.expect(contains(mail.text, "approved"));
+    try testing.expect(contains(mail.text, "CI green, reviewed, mergeable"));
+    try testing.expect(contains(mail.text, "3f2a9c1"));
+    try testing.expect(contains(mail.text, "Squash is fine."));
+    try testing.expectEqual(@as(usize, 1), countTag(d.effects, .notify_mail));
+    try testing.expectEqual(@as(usize, 0), countTag(d.effects, .run_approval));
+    const r = f.st.requestBySeq(seq).?;
+    try testing.expectEqual(model.ApprovalStatus.waiting, r.status);
+    try testing.expectEqualSlices(model.Condition, &every_condition, r.conditions);
+    try testing.expect(r.ask == null);
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+
+    // It isn't pending any more, and its ask is closed.
+    try f.no(.user, .{ .approval_decide = .{ .request = seq, .approve = true } }, .bad_state);
+    try f.no(.user, .{ .approval_decide = .{ .ask = ask, .approve = true } }, .bad_input);
+    try f.no(.user, .{ .approval_decide = .{ .approve = true } }, .bad_input);
+    try f.no(.user, .{ .approval_decide = .{ .request = 999, .approve = true } }, .bad_input);
+
+    // The user's conditions replace the defaults; by request works as well as by ask.
+    const o2 = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const d2 = try f.ok(.user, .{ .approval_decide = .{ .request = requestSeq(o2), .approve = true, .conditions = &[_]model.Condition{.ci} } });
+    try testing.expectEqualSlices(model.Condition, &[_]model.Condition{.ci}, d2.events[1].ev.approval_decided.conditions);
+    try testing.expectEqualSlices(model.Condition, &[_]model.Condition{.ci}, f.st.requestBySeq(requestSeq(o2)).?.conditions);
+    try testing.expect(f.st.askBySeq(askSeq(o2)).?.closed != null);
+}
+
+test "approving a comment runs it" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, commentRequest(.approve));
+    const seq = requestSeq(o);
+    const d = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(o), .approve = true } });
+    try testing.expectEqual(@as(usize, 4), d.events.len);
+    try testing.expectEqualStrings("approved", d.events[0].ev.ask_closed.answer.?);
+    try testing.expect(d.events[1].ev.approval_decided.approved);
+    try testing.expectEqual(@as(usize, 0), d.events[1].ev.approval_decided.conditions.len);
+    try testing.expectEqual(model.ApprovalStatus.running, d.events[2].ev.approval_moved.to);
+    const mail = (try systemMail(d)).?;
+    try testing.expectEqualStrings("sabaoth", mail.to);
+    try testing.expect(contains(mail.text, "approved"));
+    try testing.expectEqual(@as(usize, 1), countTag(d.effects, .run_approval));
+    for (d.effects) |e| if (e == .run_approval) try testing.expectEqual(seq, e.run_approval.request);
+    try testing.expectEqual(@as(usize, 1), countTag(d.effects, .notify_mail));
+    try testing.expectEqual(model.ApprovalStatus.running, statusOf(&f, seq));
+}
+
+test "denying mails the reason" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const seq = requestSeq(o);
+    const reason = "Wait for the flaky upload test to be fixed.";
+    const d = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(o), .approve = false, .reason = reason } });
+    try testing.expectEqual(@as(usize, 4), d.events.len);
+    try testing.expectEqual(model.AskClose.answered, d.events[0].ev.ask_closed.how);
+    try testing.expectEqualStrings("denied", d.events[0].ev.ask_closed.answer.?);
+    const dec = d.events[1].ev.approval_decided;
+    try testing.expect(!dec.approved);
+    try testing.expectEqualStrings(reason, dec.reason.?);
+    const m = d.events[2].ev.approval_moved;
+    try testing.expectEqual(model.ApprovalStatus.denied, m.to);
+    try testing.expectEqualStrings(reason, m.detail.?);
+    const mail = d.events[3].ev.mail_sent;
+    try testing.expectEqualStrings(model.system_sender, mail.from);
+    try testing.expect(contains(mail.text, "denied"));
+    try testing.expect(contains(mail.text, reason));
+    try testing.expectEqual(@as(usize, 0), countTag(d.effects, .run_approval));
+    try testing.expectEqual(@as(usize, 1), countTag(d.effects, .notify_mail));
+    const r = f.st.requestBySeq(seq).?;
+    try testing.expectEqual(model.ApprovalStatus.denied, r.status);
+    // A denial keeps the request's defaults.
+    try testing.expectEqualSlices(model.Condition, &every_condition, r.conditions);
+
+    // A denial without a reason still mails; a blank reason is none.
+    const o2 = try f.ok(by_sabaoth, commentRequest(.approve));
+    const d2 = try f.ok(.user, .{ .approval_decide = .{ .request = requestSeq(o2), .approve = false } });
+    try testing.expect(contains((try systemMail(d2)).?.text, "denied"));
+    try testing.expect(d2.events[2].ev.approval_moved.detail == null);
+    const o3 = try f.ok(by_sabaoth, commentRequest(.approve));
+    const d3 = try f.ok(.user, .{ .approval_decide = .{ .request = requestSeq(o3), .approve = false, .reason = " \n " } });
+    try testing.expect(d3.events[1].ev.approval_decided.reason == null);
+    try testing.expect(d3.events[2].ev.approval_moved.detail == null);
+    try testing.expect(!contains((try systemMail(d3)).?.text, "reason"));
+    // So is a blank note.
+    const o4 = try f.ok(by_sabaoth, commentRequest(.approve));
+    const d4 = try f.ok(.user, .{ .approval_decide = .{ .request = requestSeq(o4), .approve = true, .note = "" } });
+    try testing.expect(d4.events[1].ev.approval_decided.note == null);
+    try testing.expect(f.st.requestBySeq(requestSeq(o4)).?.note == null);
+}
+
+test "answer and dismiss refuse approval asks" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const o = try f.ok(by_sabaoth, commentRequest(.approve));
+    const ask = askSeq(o);
+    const want = try std.fmt.allocPrint(try f.arena(), "Approve or deny it: pleroma approve|deny {d}.", .{ask});
+    const a = try f.refusal(.user, .{ .answer = .{ .ask = ask, .text = "yes" } }, .bad_input);
+    try testing.expectEqualStrings(want, a.message);
+    const dm = try f.refusal(.user, .{ .dismiss = .{ .ask = ask } }, .bad_input);
+    try testing.expectEqualStrings(want, dm.message);
+}
+
+test "only system moves a request" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    const done: core.Command = .{ .approval_progress = .{ .request = seq, .to = .done, .detail = "https://github.com/acme/widgets/pull/12#issuecomment-1" } };
+    try f.no(.user, done, .forbidden);
+    try f.no(by_sabaoth, done, .forbidden);
+    // Moves outside the lifecycle are refused: a comment never waits or asks again.
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .pending, .head = head2 } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .waiting } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .denied } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = 999, .to = .done } }, .bad_input);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .done, .detail = "\xff" } }, .bad_input);
+
+    const o = try f.ok(.system, done);
+    try testing.expectEqual(model.ApprovalStatus.done, o.events[0].ev.approval_moved.to);
+    const entry = o.events[1].ev.codex_added;
+    try testing.expectEqual(model.CodexKind.result, entry.kind);
+    try testing.expectEqualStrings("sabaoth", entry.agent);
+    try testing.expectEqualStrings("sabaoth", entry.archon);
+    try testing.expect(contains(entry.text, "issuecomment-1"));
+    const mail = (try systemMail(o)).?;
+    try testing.expectEqualStrings("sabaoth", mail.to);
+    try testing.expect(contains(mail.text, comment_summary));
+    try testing.expect(contains(mail.text, "issuecomment-1"));
+    try testing.expectEqual(@as(usize, 1), countTag(o.effects, .notify_mail));
+    try testing.expectEqual(@as(usize, 1), countTag(o.effects, .refresh_codex));
+    // done is final.
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .running } }, .bad_state);
+
+    // A failure with nothing on stderr is still recorded, with its Codex line and mail.
+    const other = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    const failed = try progress(&f, other, .failed, "", null);
+    try testing.expectEqual(model.ApprovalStatus.failed, statusOf(&f, other));
+    try testing.expectEqual(@as(usize, 1), countEvents(failed.events, .codex_added));
+    try testing.expect(contains((try systemMail(failed)).?.text, "failed"));
+
+    // A merge: waiting to running runs nothing (the poller merges), a refusal that leaves the
+    // PR open waits again, and a merge queue is followed to the end.
+    const m = try waitingMerge(&f, null);
+    const run = try progress(&f, m, .running, null, null);
+    try testing.expectEqual(@as(usize, 0), countTag(run.effects, .run_approval));
+    try testing.expect(try systemMail(run) == null);
+    const refused = try progress(&f, m, .waiting, "the head branch is not up to date with the base branch", null);
+    try testing.expectEqual(model.ApprovalStatus.waiting, statusOf(&f, m));
+    try testing.expect(try systemMail(refused) != null);
+    _ = try progress(&f, m, .running, null, null);
+    const queued = try progress(&f, m, .queued, null, null);
+    try testing.expect(contains((try systemMail(queued)).?.text, "merge queue"));
+    const left = try progress(&f, m, .waiting, "removed from the merge queue", null);
+    try testing.expect(contains((try systemMail(left)).?.text, "merge queue"));
+    try f.no(.system, .{ .approval_progress = .{ .request = m, .to = .failed } }, .bad_state);
+    _ = try progress(&f, m, .queued, null, null);
+    const merged = try progress(&f, m, .done, head1, null);
+    try testing.expect(contains((try systemMail(merged)).?.text, "3f2a9c1"));
+    try testing.expectEqual(model.ApprovalStatus.done, statusOf(&f, m));
+
+    // The poller sees a waiting merge's PR closed.
+    const c = try waitingMerge(&f, null);
+    const cancelled = try progress(&f, c, .cancelled, "the pull request was closed", null);
+    try testing.expect(contains((try systemMail(cancelled)).?.text, "the pull request was closed"));
+}
+
+test "a new head reopens an ask" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const first = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const seq = requestSeq(first);
+    _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(first), .approve = true, .conditions = &[_]model.Condition{ .ci, .mergeable }, .note = "Squash is fine." } });
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .pending } }, .bad_input);
+    const commits = "9be01d4 Fix flaky upload test\nc41a7f2 Bump retry limit to 5\n+6 −2 in 2 files";
+    const o = try progress(&f, seq, .pending, commits, head2);
+    const m = o.events[0].ev.approval_moved;
+    try testing.expectEqual(model.ApprovalStatus.pending, m.to);
+    try testing.expectEqualStrings(head2, m.head.?);
+    try testing.expectEqualStrings(commits, m.detail.?);
+    const k = o.events[1].ev.ask_opened;
+    try testing.expectEqual(model.AskKind.approval, k.kind);
+    try testing.expectEqualStrings("sabaoth", k.agent);
+    try testing.expectEqual(seq, k.request.?);
+    try testing.expectEqualStrings("acme/widgets #12: new commits since you approved (3f2a9c1..9be01d4). Approve the new head?", k.text);
+    const mail = (try systemMail(o)).?;
+    try testing.expect(contains(mail.text, "3f2a9c1..9be01d4"));
+    const r = f.st.requestBySeq(seq).?;
+    try testing.expectEqual(model.ApprovalStatus.pending, r.status);
+    try testing.expectEqualStrings(head2, r.head.?);
+    try testing.expectEqual(o.events[1].seq, r.ask.?);
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+
+    // Approving the new head keeps the conditions and the note the user gave the first time.
+    const d = try f.ok(.user, .{ .approval_decide = .{ .ask = o.events[1].seq, .approve = true } });
+    try testing.expectEqual(model.ApprovalStatus.waiting, moved(d).to);
+    try testing.expectEqualStrings("Squash is fine.", d.events[1].ev.approval_decided.note.?);
+    try testing.expectEqualSlices(model.Condition, &[_]model.Condition{ .ci, .mergeable }, f.st.requestBySeq(seq).?.conditions);
+    try testing.expectEqualStrings("Squash is fine.", f.st.requestBySeq(seq).?.note.?);
+    try testing.expect(contains((try systemMail(d)).?.text, "9be01d4"));
+    // A note given with the new approval replaces it.
+    const p2 = try progress(&f, seq, .pending, "c41a7f2 Bump retry limit to 5", head1);
+    _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(p2), .approve = true, .note = "Rebase is fine too." } });
+    try testing.expectEqualStrings("Rebase is fine too.", f.st.requestBySeq(seq).?.note.?);
+}
+
+test "ci_failed mails once per head" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = try waitingMerge(&f, null);
+    const first = try progress(&f, seq, .waiting, "ci_failed", head1);
+    try testing.expectEqualStrings("ci_failed", moved(first).detail.?);
+    try testing.expectEqualStrings("CI failed on acme/widgets #12 at 3f2a9c1; the approval stands until a new push.", (try systemMail(first)).?.text);
+    try testing.expectEqual(@as(usize, 1), countTag(first.effects, .notify_mail));
+    try testing.expectEqualStrings(head1, f.st.requestBySeq(seq).?.ci_mailed_head.?);
+    try testing.expectEqual(model.ApprovalStatus.waiting, statusOf(&f, seq));
+
+    // The same head again: accepted, and nothing happens.
+    const again = try progress(&f, seq, .waiting, "ci_failed", head1);
+    try testing.expectEqual(@as(usize, 0), again.events.len);
+    try testing.expectEqual(@as(usize, 0), again.effects.len);
+    // Waiting to waiting is only for a failed CI run.
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .waiting, .detail = "still waiting", .head = head1 } }, .bad_state);
+
+    // A new head, approved again, mails on its own failure.
+    const p = try progress(&f, seq, .pending, "9be01d4 Fix flaky upload test", head2);
+    _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(p), .approve = true } });
+    const third = try progress(&f, seq, .waiting, "ci_failed", head2);
+    try testing.expectEqualStrings("CI failed on acme/widgets #12 at 9be01d4; the approval stands until a new push.", (try systemMail(third)).?.text);
+}
+
+test "unknown opens an alert" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    const o = try progress(&f, seq, .unknown, null, null);
+    try testing.expectEqual(model.ApprovalStatus.unknown, o.events[0].ev.approval_moved.to);
+    const k = o.events[1].ev.ask_opened;
+    try testing.expectEqual(model.AskKind.alert, k.kind);
+    try testing.expectEqualStrings("sabaoth", k.archon);
+    try testing.expectEqual(seq, k.request.?);
+    const want = try std.fmt.allocPrint(try f.arena(), "Pleroma stopped while it was running request {d} ({s}). Check whether it happened.", .{ seq, comment_summary });
+    try testing.expectEqualStrings(want, k.text);
+    try testing.expect(contains((try systemMail(o)).?.text, comment_summary));
+    try testing.expectEqual(model.ApprovalStatus.unknown, statusOf(&f, seq));
+    const alert = o.events[1].seq;
+
+    // The Archon's own alert is resolved when it comes back from lost; the request's isn't.
+    _ = try f.ok(.system, .{ .gone = .{ .agent = "sabaoth" } });
+    try testing.expectEqual(model.AgentState.lost, f.st.get("sabaoth").?.state);
+    _ = try f.ok(by_sabaoth, .{ .set_state = .{ .state = .working } });
+    try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
+    var own_alerts: usize = 0;
+    for (try f.st.openAsks(try f.arena())) |a| {
+        if (a.kind == .alert) own_alerts += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), own_alerts);
+    try testing.expect(f.st.askBySeq(alert).?.closed == null);
+
+    // It is no approval ask: deciding by it is refused, and the user dismisses it.
+    try f.no(.user, .{ .approval_decide = .{ .ask = alert, .approve = true } }, .bad_input);
+    _ = try f.ok(.user, .{ .dismiss = .{ .ask = alert } });
+    try testing.expectEqual(model.AskClose.dismissed, f.st.askBySeq(alert).?.closed.?);
+}
+
+test "retire withdraws and cancels" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const pending = try f.ok(by_sabaoth, commentRequest(.approve));
+    const waiting = try waitingMerge(&f, null);
+    const queued = try waitingMerge(&f, null);
+    _ = try progress(&f, queued, .running, null, null);
+    _ = try progress(&f, queued, .queued, null, null);
+    const running = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    const o = try f.ok(.user, .{ .retire = .{ .archon = "Sabaoth" } });
+    try testing.expectEqual(model.ApprovalStatus.withdrawn, statusOf(&f, requestSeq(pending)));
+    try testing.expectEqual(model.ApprovalStatus.cancelled, statusOf(&f, waiting));
+    try testing.expectEqualStrings("its Archon retired", f.st.requestBySeq(waiting).?.detail.?);
+    // A queued merge is GitHub's: the poller still follows it to its end.
+    try testing.expectEqual(model.ApprovalStatus.queued, statusOf(&f, queued));
+    try testing.expectEqual(model.ApprovalStatus.running, statusOf(&f, running));
+    try testing.expectEqual(model.AskClose.withdrawn, f.st.askBySeq(askSeq(pending)).?.closed.?);
+    try testing.expectEqual(model.AgentState.retired, f.st.get("sabaoth").?.state);
+    // The requests end before the asks close.
+    var last_moved: usize = 0;
+    var first_closed: usize = o.events.len;
+    for (o.events, 0..) |l, i| {
+        if (l.ev == .approval_moved) last_moved = i;
+        if (l.ev == .ask_closed and first_closed == o.events.len) first_closed = i;
+    }
+    try testing.expectEqual(@as(usize, 2), countEvents(o.events, .approval_moved));
+    try testing.expect(last_moved < first_closed);
+    _ = try progress(&f, queued, .done, head1, null);
+    try testing.expectEqual(model.ApprovalStatus.done, statusOf(&f, queued));
+}
+
+test "the open-request cap" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    var first: u64 = 0;
+    for (0..20) |i| {
+        const seq = requestSeq(try f.ok(by_sabaoth, if (i % 2 == 0) commentRequest(.free) else mergeRequest(.approve)));
+        if (i == 0) first = seq;
+    }
+    const r = try f.refusal(by_sabaoth, commentRequest(.free), .limit);
+    try testing.expect(contains(r.message, "limit 20"));
+    // A finished request makes room.
+    _ = try progress(&f, first, .done, "https://github.com/acme/widgets/pull/12#issuecomment-1", null);
+    _ = try f.ok(by_sabaoth, commentRequest(.free));
+    try f.no(by_sabaoth, commentRequest(.free), .limit);
+    // Another Archon has its own count.
+    _ = try f.summon("Iao");
+    _ = try f.ok(.{ .agent = "iao" }, commentRequest(.free));
+}
+
+test "withdraw and revoke" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    _ = try f.summon("Iao");
+    _ = try f.spawn("sabaoth", "fix-auth", .claude);
+    const p = try f.ok(by_sabaoth, commentRequest(.approve));
+    const seq = requestSeq(p);
+    try f.no(.{ .agent = "iao" }, .{ .approval_withdraw = .{ .request = seq } }, .forbidden);
+    try f.no(.{ .agent = "sabaoth/fix-auth" }, .{ .approval_withdraw = .{ .request = seq } }, .forbidden);
+    try f.no(.system, .{ .approval_withdraw = .{ .request = seq } }, .forbidden);
+    try f.no(by_sabaoth, .{ .approval_withdraw = .{ .request = 999 } }, .bad_input);
+    // The Archon withdraws its own: the ask closes, and no mail.
+    const w = try f.ok(by_sabaoth, .{ .approval_withdraw = .{ .request = seq } });
+    try testing.expectEqual(@as(usize, 2), w.events.len);
+    try testing.expectEqual(askSeq(p), w.events[0].ev.ask_closed.ask);
+    try testing.expectEqual(model.AskClose.withdrawn, w.events[0].ev.ask_closed.how);
+    try testing.expectEqual(model.ApprovalStatus.withdrawn, w.events[1].ev.approval_moved.to);
+    try testing.expect(try systemMail(w) == null);
+    try f.no(by_sabaoth, .{ .approval_withdraw = .{ .request = seq } }, .bad_state);
+
+    // The user revokes a waiting merge: cancelled, and the Archon is told.
+    const m = try waitingMerge(&f, null);
+    const rv = try f.ok(.user, .{ .approval_withdraw = .{ .request = m } });
+    try testing.expectEqual(@as(usize, 2), rv.events.len);
+    const mv = rv.events[0].ev.approval_moved;
+    try testing.expectEqual(model.ApprovalStatus.cancelled, mv.to);
+    try testing.expectEqualStrings("revoked by the user", mv.detail.?);
+    try testing.expect(contains((try systemMail(rv)).?.text, "revoked"));
+    // The poller's late move is refused, so it doesn't merge.
+    try f.no(.system, .{ .approval_progress = .{ .request = m, .to = .running } }, .bad_state);
+
+    // The user revokes a pending request: its ask closes, and the Archon is told.
+    const p2 = try f.ok(by_sabaoth, commentRequest(.approve));
+    const pv = try f.ok(.user, .{ .approval_withdraw = .{ .request = requestSeq(p2) } });
+    try testing.expectEqual(@as(usize, 3), pv.events.len);
+    try testing.expectEqual(askSeq(p2), pv.events[0].ev.ask_closed.ask);
+    try testing.expectEqual(model.AskClose.withdrawn, pv.events[0].ev.ask_closed.how);
+    try testing.expectEqual(model.ApprovalStatus.cancelled, pv.events[1].ev.approval_moved.to);
+    try testing.expectEqualStrings("revoked by the user", pv.events[1].ev.approval_moved.detail.?);
+    const pmail = (try systemMail(pv)).?;
+    try testing.expectEqualStrings("sabaoth", pmail.to);
+    try testing.expect(contains(pmail.text, "revoked"));
+    try testing.expectEqual(@as(usize, 1), countTag(pv.effects, .notify_mail));
+
+    // A running request can't be withdrawn.
+    const run = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    try f.no(by_sabaoth, .{ .approval_withdraw = .{ .request = run } }, .bad_state);
+    try f.no(.user, .{ .approval_withdraw = .{ .request = run } }, .bad_state);
+
+    // The Archon can't withdraw a merge in GitHub's merge queue: it is dequeued there.
+    const q = try waitingMerge(&f, null);
+    _ = try progress(&f, q, .running, null, null);
+    _ = try progress(&f, q, .queued, null, null);
+    const qa = try f.refusal(by_sabaoth, .{ .approval_withdraw = .{ .request = q } }, .bad_state);
+    try testing.expectEqualStrings("acme/widgets #12 is in GitHub's merge queue; remove it there.", qa.message);
+    // The user can revoke it: Pleroma stops following it, and the Archon is told where it may be.
+    const qu = try f.ok(.user, .{ .approval_withdraw = .{ .request = q } });
+    const qm = qu.events[0].ev.approval_moved;
+    try testing.expectEqual(model.ApprovalStatus.cancelled, qm.to);
+    try testing.expectEqualStrings("no longer followed by Pleroma; if it is still in GitHub's merge queue, remove it there", qm.detail.?);
+    try testing.expect(contains((try systemMail(qu)).?.text, "remove it there"));
+    try testing.expectEqual(model.ApprovalStatus.cancelled, statusOf(&f, q));
+    // The poller's late move is refused.
+    try f.no(.system, .{ .approval_progress = .{ .request = q, .to = .done } }, .bad_state);
+}
+
+test "a system move can't change the approved head" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = try waitingMerge(&f, null);
+    // A foreign head is refused on every move but pending, and the approved head stays.
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .running, .head = head2 } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .waiting, .detail = "ci_failed", .head = head2 } }, .bad_state);
+    _ = try progress(&f, seq, .running, null, null);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .waiting, .detail = "the base branch policy prohibits the merge", .head = head2 } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .done, .detail = head2, .head = head2 } }, .bad_state);
+    try testing.expectEqualStrings(head1, f.st.requestBySeq(seq).?.head.?);
+    try testing.expectEqual(model.ApprovalStatus.running, statusOf(&f, seq));
+    // The approved head itself is accepted, and not written again.
+    const o = try progress(&f, seq, .waiting, null, head1);
+    try testing.expect(moved(o).head == null);
+    try testing.expectEqualStrings(head1, f.st.requestBySeq(seq).?.head.?);
+    // A failed CI run on the approved head is recorded with it.
+    const ci = try progress(&f, seq, .waiting, "ci_failed", head1);
+    try testing.expectEqualStrings(head1, moved(ci).head.?);
+}
+
+test "GitHub's refusal of a merge mails the Archon each time" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = try waitingMerge(&f, null);
+    for (0..2) |_| {
+        _ = try progress(&f, seq, .running, null, null);
+        const o = try progress(&f, seq, .waiting, "the head branch is not up to date with the base branch", null);
+        try testing.expectEqualStrings("GitHub refused the merge of acme/widgets #12: the head branch is not up to date with the base branch. The approval stands.", (try systemMail(o)).?.text);
+        try testing.expectEqual(@as(usize, 1), countTag(o.effects, .notify_mail));
+        try testing.expectEqual(model.ApprovalStatus.waiting, statusOf(&f, seq));
+    }
+    // A merge recovered at boot (no detail) waits again without mail.
+    _ = try progress(&f, seq, .running, null, null);
+    const boot = try progress(&f, seq, .waiting, null, null);
+    try testing.expect(try systemMail(boot) == null);
+}
+
+test "a retired Archon's merge doesn't wait or ask again" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const running = try waitingMerge(&f, null);
+    _ = try progress(&f, running, .running, null, null);
+    const queued = try waitingMerge(&f, null);
+    _ = try progress(&f, queued, .running, null, null);
+    _ = try progress(&f, queued, .queued, null, null);
+    const later = try waitingMerge(&f, null);
+    _ = try progress(&f, later, .running, null, null);
+    _ = try f.ok(.user, .{ .retire = .{ .archon = "Sabaoth" } });
+    try testing.expectEqual(model.ApprovalStatus.running, statusOf(&f, running));
+    try testing.expectEqual(model.ApprovalStatus.queued, statusOf(&f, queued));
+
+    // A refused merge, and one taken out of the queue, are cancelled instead of waiting.
+    for ([_]u64{ running, queued }) |seq| {
+        const o = try progress(&f, seq, .waiting, "the head branch is not up to date with the base branch", null);
+        try testing.expectEqual(@as(usize, 1), o.events.len);
+        const m = o.events[0].ev.approval_moved;
+        try testing.expectEqual(model.ApprovalStatus.cancelled, m.to);
+        try testing.expectEqualStrings("its Archon retired", m.detail.?);
+        try testing.expectEqual(model.ApprovalStatus.cancelled, statusOf(&f, seq));
+    }
+    // A new head opens no ask: cancelled too.
+    try f.raw(.{ .approval_moved = .{ .request = later, .to = .waiting } });
+    const p = try progress(&f, later, .pending, "9be01d4 Fix flaky upload test", head2);
+    try testing.expectEqual(@as(usize, 1), p.events.len);
+    try testing.expectEqual(model.ApprovalStatus.cancelled, p.events[0].ev.approval_moved.to);
+    try testing.expectEqualStrings("its Archon retired", p.events[0].ev.approval_moved.detail.?);
+    try testing.expectEqual(@as(usize, 0), countEvents(p.events, .ask_opened));
+    try testing.expectEqualStrings(head1, f.st.requestBySeq(later).?.head.?);
+}
+
+test "clearPreflightOwned drops what only preflight sets, and keeps the rest" {
+    var c = mergeRequest(.free);
+    c.approval_request.refused = "nope";
+    core.clearPreflightOwned(&c.approval_request);
+    const q = c.approval_request;
+    try testing.expectEqual(@as(?model.ApprovalRule, null), q.rule);
+    try testing.expectEqual(@as(?[]const u8, null), q.login);
+    try testing.expectEqual(@as(?[]const u8, null), q.head);
+    try testing.expectEqual(@as(usize, 0), q.conditions.len);
+    try testing.expectEqualStrings("", q.summary);
+    try testing.expectEqualStrings("", q.display);
+    try testing.expectEqual(@as(?[]const u8, null), q.refused);
+    try testing.expectEqual(model.ApprovalKind.merge, q.kind);
+    try testing.expectEqualStrings("acme/widgets", q.repo);
+    try testing.expectEqualStrings(merge_action, q.action);
+}
+
+// ---- final review fixes (core) ------------------------------------------------------
+
+test "a pending merge whose PR merges or closes while the user is asked ends, and its ask closes" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const first = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const closed_seq = requestSeq(first);
+    const closed_ask = askSeq(first);
+    const closed = try progress(&f, closed_seq, .cancelled, "the pull request was closed", null);
+    try testing.expectEqual(model.ApprovalStatus.cancelled, statusOf(&f, closed_seq));
+    try testing.expectEqual(model.AskClose.withdrawn, f.st.askBySeq(closed_ask).?.closed.?);
+    try testing.expect(f.st.requestBySeq(closed_seq).?.ask == null);
+    try testing.expect(contains((try systemMail(closed)).?.text, "the pull request was closed"));
+
+    const second = try f.ok(by_sabaoth, mergeRequest(.approve));
+    const merged_seq = requestSeq(second);
+    const merged = try progress(&f, merged_seq, .done, "merged on GitHub, not by Pleroma, while the user was asked (head 3f2a9c1)", null);
+    try testing.expectEqual(model.ApprovalStatus.done, statusOf(&f, merged_seq));
+    try testing.expectEqual(model.AskClose.withdrawn, f.st.askBySeq(askSeq(second)).?.closed.?);
+    try testing.expect(contains((try systemMail(merged)).?.text, "not by Pleroma"));
+    // Deciding it afterwards is refused: there is nothing to decide.
+    try f.no(.user, .{ .approval_decide = .{ .request = merged_seq, .approve = true } }, .bad_state);
+
+    // Only a merge is polled while pending: a comment's request can't be ended this way.
+    const comment = requestSeq(try f.ok(by_sabaoth, commentRequest(.approve)));
+    try f.no(.system, .{ .approval_progress = .{ .request = comment, .to = .cancelled, .detail = "x" } }, .bad_state);
+    try f.no(.system, .{ .approval_progress = .{ .request = comment, .to = .done } }, .bad_state);
+}
+
+test "an unknown outcome with a detail says why, not that Pleroma stopped" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = requestSeq(try f.ok(by_sabaoth, commentRequest(.free)));
+    const why = "gh didn't finish within 120 s and was stopped, so it may or may not have happened";
+    const o = try progress(&f, seq, .unknown, why, null);
+    try testing.expectEqual(model.ApprovalStatus.unknown, statusOf(&f, seq));
+    const k = o.events[1].ev.ask_opened;
+    try testing.expectEqual(model.AskKind.alert, k.kind);
+    const want = try std.fmt.allocPrint(try f.arena(), "Pleroma can't tell whether request {d} ({s}) happened: {s}. Check whether it did.", .{ seq, comment_summary, why });
+    try testing.expectEqualStrings(want, k.text);
+    const mail = (try systemMail(o)).?.text;
+    try testing.expect(contains(mail, why));
+    try testing.expect(!contains(mail, "Pleroma stopped"));
+}
+
+test "a new base asks the user again about the same head, and the new base is kept" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    const seq = try waitingMerge(&f, null);
+    const detail = "the PR's base changed from main to release/2";
+    // Only a move to pending takes a base.
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .waiting, .detail = "ci_failed", .head = head1, .base = "release/2" } }, .bad_input);
+    try f.no(.system, .{ .approval_progress = .{ .request = seq, .to = .pending, .detail = detail, .head = head1, .base = "" } }, .bad_input);
+    const o = try f.ok(.system, .{ .approval_progress = .{ .request = seq, .to = .pending, .detail = detail, .head = head1, .base = "release/2" } });
+    const m = moved(o);
+    try testing.expectEqual(model.ApprovalStatus.pending, m.to);
+    try testing.expectEqualStrings("release/2", m.base.?);
+    try testing.expectEqualStrings(head1, m.head.?);
+    const k = o.events[1].ev.ask_opened;
+    try testing.expectEqualStrings("acme/widgets #12: the PR's base changed from main to release/2. Approve it again?", k.text);
+    const mail = (try systemMail(o)).?.text;
+    try testing.expect(contains(mail, detail));
+    try testing.expect(contains(mail, "approval is spent"));
+    try testing.expect(!contains(mail, "new commits"));
+    const r = f.st.requestBySeq(seq).?;
+    try testing.expectEqualStrings("release/2", r.base.?);
+    try testing.expectEqualStrings(head1, r.head.?);
+    // Approved again: it waits on its conditions, with the new base kept.
+    _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(o), .approve = true } });
+    try testing.expectEqual(model.ApprovalStatus.waiting, statusOf(&f, seq));
+    try testing.expectEqualStrings("release/2", f.st.requestBySeq(seq).?.base.?);
+}

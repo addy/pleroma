@@ -12,6 +12,10 @@ const brief = @import("brief.zig");
 const FakeGit = @import("git_test.zig").FakeGit;
 const model = @import("../core/model.zig");
 const state_mod = @import("../core/state.zig");
+const ap = @import("../approvals/config.zig");
+const gh = @import("../approvals/gh.zig");
+const run = @import("../rex/run.zig");
+const builtin = @import("builtin");
 
 const gpa = testing.allocator;
 const io = testing.io;
@@ -897,4 +901,696 @@ test "git failing leaves a resubmit's fingerprint null" {
     var dn: core.Command = .{ .done = .{ .summary = "s", .fingerprint = "zzz" } };
     try testing.expectEqual(@as(?routing.Refusal, null), try r.check(.{ .agent = rev_id }, &dn));
     try testing.expectEqual(@as(?[]const u8, null), dn.done.fingerprint);
+}
+
+// ---- approval requests ----------------------------------------------------------
+
+const gh_exe = "C:\\fake\\gh.exe";
+const gh_login = [_][]const u8{ gh_exe, "api", "user", "--jq", ".login" };
+const snap_head = "3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a";
+const comment_action = "{\"kind\":\"comment\",\"repo\":\"acme/widgets\",\"number\":12,\"body\":\"Fixed in 3f2a9c1.\\n\"}";
+const merge_action = "{\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"pr\":12,\"method\":\"squash\"}";
+const pr_view = [_][]const u8{ gh_exe, "pr", "view", "12", "-R", "acme/widgets", "--json", "state,headRefOid,title,additions,deletions,statusCheckRollup,reviewDecision,latestReviews,mergeable,mergeStateStatus,baseRefName" };
+const snapshot_json =
+    \\{"state":"OPEN","headRefOid":"3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a","title":"Retry uploads on 502","additions":84,"deletions":12,
+    \\"statusCheckRollup":[{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}],
+    \\"reviewDecision":"","latestReviews":[],"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","baseRefName":"main"}
+;
+
+/// Approvals on, with rules as config.json's approvals key (none: no config.json), and gh pinned
+/// to gh_exe through env, which must outlive the test.
+fn approvalsOn(r: *Rig, env: *std.process.Environ.Map, rules: ?[]const u8) !void {
+    try ap.setSwitch(io, try r.path("data"), true);
+    if (rules) |text| try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = try std.fmt.allocPrint(r.a(), "{{\"approvals\":{s}}}", .{text}) });
+    try env.put("PLEROMA_GH", gh_exe);
+    r.pf.env = env;
+}
+
+/// An approval_request for action, filed as kind on repo, with nothing preflight owns set.
+fn approvalRequest(kind: model.ApprovalKind, repo: []const u8, action: []const u8) core.Command {
+    return .{ .approval_request = .{ .kind = kind, .repo = repo, .summary = "", .display = "", .action = action } };
+}
+
+/// The command's action, parsed back.
+fn actionOf(r: *Rig, c: core.Command) !gh.Action {
+    return gh.parseAction(r.a(), c.approval_request.action);
+}
+
+/// gh's token for work-login, and a call made with it as GH_TOKEN.
+const auth_token = [_][]const u8{ gh_exe, "auth", "token", "--user", "work-login" };
+const probe_token = "gho_probe";
+
+fn tokenCall(r: *Rig) !FakeGit.Call {
+    return call(r, &auth_token, FakeGit.ok(0, probe_token ++ "\n", ""));
+}
+
+fn pinned(r: *Rig, argv: []const []const u8, reply: FakeGit.Reply) !FakeGit.Call {
+    var c = try call(r, argv, reply);
+    c.token = probe_token;
+    return c;
+}
+
+test "an approval request while approvals is off is refused, and nothing runs" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var c = approvalRequest(.comment, "acme/widgets", comment_action);
+    c.approval_request.rule = .free;
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try testing.expectEqualStrings("Approvals is off.", c.approval_request.refused.?);
+    try testing.expectEqual(@as(?model.ApprovalRule, null), c.approval_request.rule);
+    try r.git.finish();
+    switch (try r.srv.hub.submit(r.a(), sabaoth, c)) {
+        .accepted => return error.TestUnexpectedResult,
+        .refused => |ref| try testing.expectEqualStrings("Approvals is off.", ref.message),
+    }
+}
+
+test "a request from anyone but an Archon is left to core, and nothing runs" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, null);
+    for ([_]routing.Caller{ .{ .agent = "sabaoth/fix-auth" }, .user }) |who| {
+        var c = approvalRequest(.comment, "acme/widgets", comment_action);
+        c.approval_request.rule = .free;
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(who, &c));
+        try testing.expectEqual(@as(?model.ApprovalRule, null), c.approval_request.rule);
+        switch (try r.srv.hub.submit(r.a(), who, c)) {
+            .accepted => return error.TestUnexpectedResult,
+            .refused => |ref| try testing.expect(std.mem.startsWith(u8, ref.message, "Only Archons make GitHub requests.")),
+        }
+    }
+    try r.git.finish();
+}
+
+test "a caller's rule, login, head, conditions, summary, display and refused are replaced; kind and repo follow the action" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"comment\":\"approve\",\"account\":\"work-login\"}}}");
+    // It claims a free review of me/scratch; the action is a comment on acme/widgets.
+    var c = approvalRequest(.review, "me/scratch", comment_action);
+    c.approval_request.rule = .free;
+    c.approval_request.login = "someone";
+    c.approval_request.head = "abcdef1";
+    c.approval_request.conditions = &.{.ci};
+    c.approval_request.summary = "harmless";
+    c.approval_request.display = "harmless";
+    c.approval_request.refused = "nope";
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    const q = c.approval_request;
+    try testing.expectEqual(model.ApprovalKind.comment, q.kind);
+    try testing.expectEqualStrings("acme/widgets", q.repo);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), q.rule);
+    try testing.expectEqualStrings("work-login", q.login.?);
+    try testing.expectEqual(@as(?[]const u8, null), q.head);
+    try testing.expectEqual(@as(usize, 0), q.conditions.len);
+    try testing.expectEqual(@as(?[]const u8, null), q.refused);
+    try testing.expectEqualStrings("comment on acme/widgets#12 as @work-login", q.summary);
+    try testing.expectEqualStrings("comment on acme/widgets#12 as @work-login\n\nFixed in 3f2a9c1.\n", q.display);
+    try r.git.finish();
+    // Core files it under the config's rule: an approval ask, not a run.
+    try r.srv.ok(sabaoth, c);
+    const req = r.srv.st.requests.items[0];
+    try testing.expectEqual(model.ApprovalRule.approve, req.rule);
+    try testing.expectEqual(model.ApprovalStatus.pending, req.status);
+}
+
+test "pleroma_api takes its repo from the path, not from the repo argument" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"api\":\"approve\",\"account\":\"work-login\"}}}");
+
+    var c = approvalRequest(.api, "me/scratch", "{\"kind\":\"api\",\"repo\":\"me/scratch\",\"method\":\"POST\",\"path\":\"repos/acme/widgets/labels\",\"fields\":[{\"key\":\"name\",\"value\":\"bug\"}]}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try testing.expectEqualStrings("acme/widgets", c.approval_request.repo);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), c.approval_request.rule);
+    try testing.expectEqualStrings("work-login", c.approval_request.login.?);
+    try testing.expectEqualStrings("gh api POST repos/acme/widgets/labels on acme/widgets with 1 field as @work-login", c.approval_request.summary);
+    // The stored action names the repo the path writes to.
+    try testing.expectEqualStrings("acme/widgets", (try actionOf(&r, c)).api.repo);
+    try r.git.finish();
+
+    // The other way round: free in me/scratch, whatever repo it names. No account, so gh says who.
+    r.git = .{ .calls = &.{try call(&r, &gh_login, FakeGit.ok(0, "me-login\n", ""))} };
+    var mine = approvalRequest(.api, "acme/widgets", "{\"kind\":\"api\",\"repo\":\"acme/widgets\",\"method\":\"POST\",\"path\":\"repos/me/scratch/labels\"}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &mine));
+    try testing.expectEqualStrings("me/scratch", mine.approval_request.repo);
+    try testing.expectEqual(@as(?model.ApprovalRule, .free), mine.approval_request.rule);
+    try testing.expectEqualStrings("me-login", mine.approval_request.login.?);
+    try r.git.finish();
+}
+
+test "a pleroma_api path outside repos/ needs approval in any repo" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    // me/* is free and pinned to an account; neither reaches a call that isn't me/scratch's.
+    try approvalsOn(&r, &env, "{\"repos\":{\"me/*\":{\"account\":\"work-login\"}}}");
+    for ([_][]const u8{ "graphql", "user/repos", "orgs/acme/repos", "repositories/123/labels", "Repos/acme/widgets/labels", "repos/acme" }) |path| {
+        r.git = .{ .calls = &.{try call(&r, &gh_login, FakeGit.ok(0, "me-login\n", ""))} };
+        const action = try std.fmt.allocPrint(r.a(), "{{\"kind\":\"api\",\"repo\":\"me/scratch\",\"method\":\"POST\",\"path\":\"{s}\",\"fields\":[{{\"key\":\"query\",\"value\":\"mutation {{ x }}\"}}]}}", .{path});
+        var c = approvalRequest(.api, "me/scratch", action);
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+        try testing.expectEqual(@as(?model.ApprovalRule, .approve), c.approval_request.rule);
+        try testing.expectEqualStrings("the GitHub API", c.approval_request.repo);
+        // gh's own login, not the account of the repo the caller named.
+        try testing.expectEqualStrings("me-login", c.approval_request.login.?);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "gh api POST {s} on the GitHub API with 1 field as @me-login", .{path}), c.approval_request.summary);
+        try r.git.finish();
+        // Core files it as preflight filled it: the GitHub API's, waiting on the user.
+        const before = r.srv.st.requests.items.len;
+        try r.srv.ok(sabaoth, c);
+        try testing.expectEqual(before + 1, r.srv.st.requests.items.len);
+        const filed = r.srv.st.requests.items[before];
+        try testing.expectEqualStrings("the GitHub API", filed.repo);
+        try testing.expectEqual(model.ApprovalRule.approve, filed.rule);
+        try testing.expectEqual(model.ApprovalStatus.pending, filed.status);
+        try testing.expectEqualStrings("me-login", filed.login.?);
+    }
+    // A percent-encoding could hide a "..": refused before anything runs.
+    r.git = .{ .calls = &.{} };
+    var enc = approvalRequest(.api, "me/scratch", "{\"kind\":\"api\",\"repo\":\"me/scratch\",\"method\":\"DELETE\",\"path\":\"repos/me/scratch/%2e%2e/%2e%2e/acme/widgets\"}");
+    const ref = (try r.check(sabaoth, &enc)).?;
+    try testing.expectEqual(routing.Code.bad_input, ref.code);
+    try testing.expectEqualStrings("action: an API path can't hold a %; write it out plainly.", ref.message);
+    try r.git.finish();
+}
+
+test "an action that can't go into a command is refused before anything runs" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, null);
+    const bad_values = [_][]const u8{
+        "{\"kind\":\"merge\",\"repo\":\"-R/x\",\"pr\":12,\"method\":\"squash\"}",
+        "{\"kind\":\"push\",\"cwd\":\"C:\\\\w\",\"branch\":\"--delete\"}",
+        "{\"kind\":\"api\",\"repo\":\"me/scratch\",\"method\":\"POST\",\"path\":\"repos/acme/widgets/../../x\"}",
+        "{\"kind\":\"api\",\"repo\":\"me/scratch\",\"method\":\"POST\",\"path\":\"repos/-x/widgets/labels\"}",
+    };
+    for (bad_values) |action| {
+        var c = approvalRequest(.merge, "acme/widgets", action);
+        const ref = (try r.check(sabaoth, &c)).?;
+        try testing.expectEqual(routing.Code.bad_input, ref.code);
+        try testing.expectEqualStrings("action: a repo, branch, tag, remote, sha, method, path or field name isn't valid.", ref.message);
+    }
+    for ([_][]const u8{ "{", "{\"kind\":\"launch\"}", "{\"kind\":\"merge\",\"repo\":\"acme/widgets\"}" }) |action| {
+        var c = approvalRequest(.merge, "acme/widgets", action);
+        const ref = (try r.check(sabaoth, &c)).?;
+        try testing.expectEqual(routing.Code.bad_input, ref.code);
+        try testing.expect(std.mem.startsWith(u8, ref.message, "action: it isn't a valid action ("));
+    }
+    // A push from a relative folder would run in serve's.
+    var rel = approvalRequest(.push, "acme/widgets", "{\"kind\":\"push\",\"cwd\":\"sub\",\"branch\":\"feat/x\"}");
+    try testing.expectEqualStrings("action: cwd must be an absolute path.", (try r.check(sabaoth, &rel)).?.message);
+    try r.git.finish();
+}
+
+test "a merge request takes its head and the PR's title and size from gh" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"merge\":\"approve\",\"conditions\":[\"ci\",\"reviewed\"],\"account\":\"work-login\"}}}");
+    r.git = .{ .calls = &.{ try tokenCall(&r), try pinned(&r, &pr_view, FakeGit.ok(0, snapshot_json, "")) } };
+    var c = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try r.git.finish();
+    const q = c.approval_request;
+    try testing.expectEqualStrings(snap_head, q.head.?);
+    try testing.expectEqualStrings("squash acme/widgets#12 into main \"Retry uploads on 502\" (+84/-12) as @work-login", q.summary);
+    try testing.expect(std.mem.startsWith(u8, q.display, "squash acme/widgets#12 into main \"Retry uploads on 502\" (+84/-12) as @work-login\nPR state: open, head 3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a\n"));
+    // The base it merges into is pinned with the request, for the poller to watch.
+    try testing.expectEqualStrings("main", (try actionOf(&r, c)).merge.base.?);
+    try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed }, q.conditions);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), q.rule);
+    try testing.expectEqualStrings("work-login", q.login.?);
+    try r.srv.ok(sabaoth, c);
+    try testing.expectEqualStrings(snap_head, r.srv.st.requests.items[0].head.?);
+}
+
+test "a gh or git failure refuses the request with its first stderr line" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    // No account: gh's reads go as its active account (a pinned one's are tested on their own).
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"merge\":\"approve\"}}}");
+    const Case = struct { action: []const u8, argv: []const []const u8, reply: FakeGit.Reply, want: []const u8 };
+    const repo_dir = r.root;
+    const get_url = [_][]const u8{ git_exe, "-C", repo_dir, "remote", "get-url", "--push", "--all", "origin" };
+    const push_action = try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\"}}", .{try r.quoted(repo_dir)});
+    const cases = [_]Case{
+        .{ .action = merge_action, .argv = &pr_view, .reply = FakeGit.ok(1, "", "\nGraphQL: Could not resolve to a PullRequest with the number of 12. (repository.pullRequest)\nmore\n"), .want = "gh pr view: GraphQL: Could not resolve to a PullRequest with the number of 12. (repository.pullRequest)" },
+        .{ .action = merge_action, .argv = &pr_view, .reply = .{ .err = error.FileNotFound }, .want = "gh pr view: FileNotFound; set PLEROMA_GH to gh's path" },
+        .{ .action = merge_action, .argv = &pr_view, .reply = FakeGit.ok(4, "", ""), .want = "gh pr view: exit 4" },
+        .{ .action = merge_action, .argv = &pr_view, .reply = FakeGit.ok(0, "not json", ""), .want = "gh pr view: its output isn't a PR's state." },
+        // me/scratch has no account: gh says who, or why it can't.
+        .{ .action = "{\"kind\":\"comment\",\"repo\":\"me/scratch\",\"number\":3,\"body\":\"hi\"}", .argv = &gh_login, .reply = FakeGit.ok(4, "", "To get started with GitHub CLI, please run:  gh auth login\r\n"), .want = "gh api user: To get started with GitHub CLI, please run:  gh auth login" },
+        .{ .action = push_action, .argv = &get_url, .reply = FakeGit.ok(2, "", "error: No such remote 'origin'\n"), .want = "git remote get-url: error: No such remote 'origin'" },
+    };
+    for (cases) |k| {
+        r.git = .{ .calls = &.{try call(&r, k.argv, k.reply)} };
+        var c = approvalRequest(.merge, "acme/widgets", k.action);
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+        try testing.expectEqualStrings(k.want, c.approval_request.refused orelse return error.TestUnexpectedResult);
+        try r.git.finish();
+        switch (try r.srv.hub.submit(r.a(), sabaoth, c)) {
+            .accepted => return error.TestUnexpectedResult,
+            .refused => |ref| try testing.expectEqualStrings(k.want, ref.message),
+        }
+    }
+    // stderr that isn't UTF-8, or is long, is made valid and cut at 300 bytes.
+    const xs: [400]u8 = @splat('x');
+    const noise = try std.fmt.allocPrint(r.a(), "\xff{s}\n", .{&xs});
+    r.git = .{ .calls = &.{try call(&r, &pr_view, FakeGit.ok(1, "", noise))} };
+    var noisy = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &noisy));
+    const said = noisy.approval_request.refused.?;
+    try testing.expectEqual(@as(usize, 300), said.len);
+    try testing.expect(std.unicode.utf8ValidateSlice(said));
+    try testing.expect(std.mem.startsWith(u8, said, "gh pr view: \u{FFFD}xxx"));
+    try r.git.finish();
+    // A GitHub url whose repo name isn't plain.
+    r.git = .{ .calls = &.{try call(&r, &get_url, FakeGit.ok(0, "git@github.com:acme/-x.git\n", ""))} };
+    var odd = approvalRequest(.push, "acme/widgets", push_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &odd));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "origin in {s} isn't a GitHub remote (git@github.com:acme/-x.git).", .{repo_dir}), odd.approval_request.refused.?);
+    try r.git.finish();
+    // A remote that isn't GitHub's.
+    r.git = .{ .calls = &.{try call(&r, &get_url, FakeGit.ok(0, "https://example.com/acme/widgets.git\n", ""))} };
+    var elsewhere = approvalRequest(.push, "acme/widgets", push_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &elsewhere));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "origin in {s} isn't a GitHub remote (https://example.com/acme/widgets.git).", .{repo_dir}), elsewhere.approval_request.refused.?);
+    try r.git.finish();
+    // No git wired: nothing can run.
+    r.pf.git = null;
+    var none = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &none));
+    try testing.expectEqualStrings("Approvals needs git and gh, and serve has no git: set PLEROMA_GIT to git.exe's path.", none.approval_request.refused.?);
+}
+
+const real_git = if (builtin.os.tag == .windows) "C:\\Program Files\\Git\\cmd\\git.exe" else "/usr/bin/git";
+
+/// Runs the real git in dir with a fixed identity; the call must exit 0. Its trimmed stdout.
+fn gitMust(r: *Rig, pr: *run.ProcessRunner, dir: []const u8, args: []const []const u8) ![]const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(r.a(), &.{ real_git, "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false" });
+    try argv.appendSlice(r.a(), args);
+    const res = try pr.runner().run(r.a(), argv.items, null, 30_000);
+    if (res.code != 0) std.debug.print("git {s} exited {d}: {s}\n", .{ args[0], res.code, res.stderr });
+    try testing.expectEqual(@as(u8, 0), res.code);
+    return std.mem.trim(u8, res.stdout, " \t\r\n");
+}
+
+test "a push or a tag in a real repo takes its repo from the remote and its head from git" {
+    // Skipped on a machine without Git for Windows.
+    const probe = std.Io.Dir.openFileAbsolute(io, real_git, .{}) catch return error.SkipZigTest;
+    probe.close(io);
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    // An account for acme/*, so gh is never asked (gh_exe doesn't exist: a call would refuse).
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"push\":\"approve\",\"release\":\"approve\",\"account\":\"work-login\"}}}");
+    var pr: run.ProcessRunner = .{};
+    r.pf.git = .{ .runner = pr.runner(), .exe = real_git };
+
+    try r.tmp.dir.createDirPath(io, "repo");
+    const repo = try r.path("repo");
+    _ = try gitMust(&r, &pr, repo, &.{ "init", "-q" });
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    _ = try gitMust(&r, &pr, repo, &.{ "add", "-A" });
+    _ = try gitMust(&r, &pr, repo, &.{ "commit", "-q", "-m", "base" });
+    _ = try gitMust(&r, &pr, repo, &.{ "tag", "v1.0.0" });
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "b\n" });
+    _ = try gitMust(&r, &pr, repo, &.{ "commit", "-q", "-a", "-m", "next" });
+    _ = try gitMust(&r, &pr, repo, &.{ "remote", "add", "origin", "git@github.com:acme/widgets.git" });
+    const head = try gitMust(&r, &pr, repo, &.{ "rev-parse", "HEAD" });
+    const tagged = try gitMust(&r, &pr, repo, &.{ "rev-parse", "v1.0.0^{commit}" });
+    try testing.expect(!std.mem.eql(u8, head, tagged));
+
+    // feat/x is the base commit; HEAD (on the default branch) is the next one.
+    _ = try gitMust(&r, &pr, repo, &.{ "branch", "feat/x", "v1.0.0" });
+    // It names HEAD's sha too: a caller's sha is dropped, and the branch's own goes out.
+    var push = approvalRequest(.push, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\",\"sha\":\"{s}\"}}", .{ try r.quoted(repo), head }));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &push));
+    try testing.expectEqual(@as(?[]const u8, null), push.approval_request.refused);
+    try testing.expectEqualStrings("acme/widgets", push.approval_request.repo);
+    try testing.expectEqualStrings(tagged, push.approval_request.head.?);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), push.approval_request.rule);
+    try testing.expectEqualStrings("work-login", push.approval_request.login.?);
+    // The stored action pins the commit, so a later commit on the branch isn't what goes out.
+    try testing.expectEqualStrings(tagged, (try actionOf(&r, push)).push.sha.?);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "push {s} to feat/x on acme/widgets", .{tagged}), push.approval_request.summary);
+    // No origin/feat/x here: the dialog says it is a new branch.
+    try testing.expect(std.mem.indexOf(u8, push.approval_request.display, "New branch") != null);
+
+    // Once origin/feat/x is known, the dialog lists the commits that go out.
+    _ = try gitMust(&r, &pr, repo, &.{ "update-ref", "refs/remotes/origin/feat/x", tagged });
+    _ = try gitMust(&r, &pr, repo, &.{ "branch", "-f", "feat/x", head });
+    var ahead = approvalRequest(.push, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\"}}", .{try r.quoted(repo)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &ahead));
+    try testing.expectEqual(@as(?[]const u8, null), ahead.approval_request.refused);
+    try testing.expectEqualStrings(head, ahead.approval_request.head.?);
+    const listed = ahead.approval_request.display;
+    try testing.expect(std.mem.indexOf(u8, listed, "1 commit not on origin/feat/x:\n") != null);
+    try testing.expect(std.mem.indexOf(u8, listed, " next\n") != null);
+    try testing.expect(std.mem.indexOf(u8, listed, " base\n") == null);
+
+    // A branch the repo doesn't have isn't pushed from HEAD instead.
+    var nope = approvalRequest(.push, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"nope\"}}", .{try r.quoted(repo)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &nope));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "{s} has no branch nope: Pleroma pushes the local branch of that name.", .{repo}), nope.approval_request.refused.?);
+    // It goes to the url read now, not to whatever origin names by then.
+    try testing.expectEqualStrings("git@github.com:acme/widgets.git", (try actionOf(&r, push)).push.url.?);
+    // A caller's url is never what runs, even one that would be refused.
+    for ([_][]const u8{ "git@github.com:me/scratch.git", "--upload-pack=calc" }) |theirs| {
+        var claimed = approvalRequest(.push, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\",\"url\":\"{s}\"}}", .{ try r.quoted(repo), theirs }));
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &claimed));
+        try testing.expectEqual(@as(?[]const u8, null), claimed.approval_request.refused);
+        try testing.expectEqualStrings("git@github.com:acme/widgets.git", (try actionOf(&r, claimed)).push.url.?);
+    }
+
+    var tag = approvalRequest(.tag, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"tag\",\"cwd\":{s},\"tag\":\"v1.0.0\"}}", .{try r.quoted(repo)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &tag));
+    try testing.expectEqual(@as(?[]const u8, null), tag.approval_request.refused);
+    try testing.expectEqualStrings("acme/widgets", tag.approval_request.repo);
+    try testing.expectEqualStrings(tagged, tag.approval_request.head.?);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), tag.approval_request.rule);
+    try testing.expectEqualStrings("git@github.com:acme/widgets.git", (try actionOf(&r, tag)).tag.url.?);
+    try testing.expectEqualStrings("push tag v1.0.0 to acme/widgets", tag.approval_request.summary);
+    // The dialog shows the commit the tag points at.
+    try testing.expect(std.mem.indexOf(u8, tag.approval_request.display, try std.fmt.allocPrint(r.a(), "Commit: {s}\n", .{tagged})) != null);
+    // A caller's url on a tag is never what runs either, even one that would be refused.
+    for ([_][]const u8{ "git@github.com:me/scratch.git", "--upload-pack=calc" }) |theirs| {
+        var claimed = approvalRequest(.tag, "me/scratch", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"tag\",\"cwd\":{s},\"tag\":\"v1.0.0\",\"url\":\"{s}\"}}", .{ try r.quoted(repo), theirs }));
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &claimed));
+        try testing.expectEqual(@as(?[]const u8, null), claimed.approval_request.refused);
+        try testing.expectEqualStrings("git@github.com:acme/widgets.git", (try actionOf(&r, claimed)).tag.url.?);
+    }
+
+    // Where the push lands decides, not where the remote fetches from.
+    _ = try gitMust(&r, &pr, repo, &.{ "remote", "add", "split", "git@github.com:me/scratch.git" });
+    _ = try gitMust(&r, &pr, repo, &.{ "remote", "set-url", "--push", "split", "git@github.com:acme/widgets.git" });
+    const split_action = try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"remote\":\"split\",\"branch\":\"feat/x\"}}", .{try r.quoted(repo)});
+    var split = approvalRequest(.push, "me/scratch", split_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &split));
+    try testing.expectEqual(@as(?[]const u8, null), split.approval_request.refused);
+    try testing.expectEqualStrings("acme/widgets", split.approval_request.repo);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), split.approval_request.rule);
+    try testing.expectEqualStrings("git@github.com:acme/widgets.git", (try actionOf(&r, split)).push.url.?);
+    // A remote that pushes to two repos at once is refused.
+    _ = try gitMust(&r, &pr, repo, &.{ "remote", "set-url", "--push", "--add", "split", "https://github.com/me/scratch" });
+    var both = approvalRequest(.push, "me/scratch", split_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &both));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "split in {s} pushes to more than one repo (acme/widgets and me/scratch).", .{repo}), both.approval_request.refused.?);
+
+    // A tag that isn't there is git's refusal.
+    var missing = approvalRequest(.tag, "acme/widgets", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"tag\",\"cwd\":{s},\"tag\":\"v9\"}}", .{try r.quoted(repo)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &missing));
+    try testing.expect(std.mem.startsWith(u8, missing.approval_request.refused.?, "git rev-parse: "));
+}
+
+test "custom harnesses are refused while approvals is on, unless config allows them" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, null);
+    var c: core.Command = .{ .summon = .{ .goal = "g", .cwd = try r.path("sub"), .agent = .custom, .harness = "copilot" } };
+    try testing.expectEqualStrings("Approvals is on and copilot can't be gated.", try r.message(.user, &c));
+    try testing.expectEqual(routing.Code.bad_state, (try r.check(.user, &c)).?.code);
+    var sp: core.Command = .{ .spawn = .{ .slug = "bot", .agent = .custom, .harness = "copilot", .cwd = "sub" } };
+    try testing.expectEqualStrings("Approvals is on and copilot can't be gated.", try r.message(sabaoth, &sp));
+    // Allowed: the harness checks go on as before.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"allow_ungated_harnesses\":true}}" });
+    try testing.expectEqualStrings("Harness 'copilot' isn't configured. Run: pleroma harness add copilot", try r.message(.user, &c));
+    // A config that can't be read fails closed: refused again.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{not json" });
+    try testing.expectEqualStrings("Approvals is on and copilot can't be gated.", try r.message(.user, &c));
+}
+
+// ---- final review fixes (core) ----------------------------------------------------
+
+test "preflight's gh reads act as the rule's pinned account, never gh's active one" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"merge\":\"approve\",\"account\":\"work-login\"}}}");
+    r.git = .{ .calls = &.{ try tokenCall(&r), try pinned(&r, &pr_view, FakeGit.ok(0, snapshot_json, "")) } };
+    var c = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try r.git.finish();
+    try testing.expectEqual(@as(?[]const u8, null), c.approval_request.refused);
+    try testing.expectEqualStrings("work-login", c.approval_request.login.?);
+    try testing.expectEqualStrings(snap_head, c.approval_request.head.?);
+
+    // No token for the account: refused, and gh isn't asked as anyone else.
+    r.git = .{ .calls = &.{try call(&r, &auth_token, FakeGit.ok(1, "", "no oauth token found for github.com account work-login\n"))} };
+    var d = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &d));
+    try r.git.finish();
+    try testing.expectEqualStrings("gh has no token for @work-login: no oauth token found for github.com account work-login", d.approval_request.refused.?);
+}
+
+test "a merge request pins the PR's base, whatever base the caller names" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"merge\":\"approve\"}}}");
+    r.git = .{ .calls = &.{ try call(&r, &pr_view, FakeGit.ok(0, snapshot_json, "")), try call(&r, &gh_login, FakeGit.ok(0, "me-login\n", "")) } };
+    var c = approvalRequest(.merge, "acme/widgets", "{\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"pr\":12,\"method\":\"squash\",\"base\":\"release/old\"}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try r.git.finish();
+    try testing.expectEqualStrings("main", (try actionOf(&r, c)).merge.base.?);
+    try testing.expect(std.mem.indexOf(u8, c.approval_request.summary, "into main") != null);
+
+    // A PR whose base gh doesn't name can't be pinned: refused.
+    const no_base = "{\"state\":\"OPEN\",\"headRefOid\":\"3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a\",\"title\":\"t\"}";
+    r.git = .{ .calls = &.{try call(&r, &pr_view, FakeGit.ok(0, no_base, ""))} };
+    var d = approvalRequest(.merge, "acme/widgets", merge_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &d));
+    try r.git.finish();
+    try testing.expectEqualStrings("gh pr view: the PR names no base branch.", d.approval_request.refused.?);
+}
+
+test "a push takes the named branch's commit, resolves a short lease, and lists what goes out" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"push\":\"approve\",\"account\":\"work-login\"}}}");
+    const dir = r.root;
+    const branch_sha = "1111111111111111111111111111111111111111";
+    const remote_sha = "2222222222222222222222222222222222222222";
+    const lease_full = "3333333333333333333333333333333333333333";
+    const range = remote_sha ++ ".." ++ branch_sha;
+    const get_url = [_][]const u8{ git_exe, "-C", dir, "remote", "get-url", "--push", "--all", "origin" };
+    const branch_rev = [_][]const u8{ git_exe, "-C", dir, "rev-parse", "--verify", "refs/heads/feat/x^{commit}" };
+    const tracking = [_][]const u8{ git_exe, "-C", dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/feat/x^{commit}" };
+    var log_out: std.ArrayList(u8) = .empty;
+    for (0..20) |i| try log_out.print(r.a(), "{x:0>7} commit {d}\n", .{ i, i });
+    r.git = .{ .calls = &.{
+        try call(&r, &get_url, FakeGit.ok(0, "git@github.com:acme/widgets.git\n", "")),
+        try call(&r, &branch_rev, FakeGit.ok(0, branch_sha ++ "\n", "")),
+        try call(&r, &.{ git_exe, "-C", dir, "rev-parse", "--verify", "3333333^{commit}" }, FakeGit.ok(0, lease_full ++ "\n", "")),
+        try call(&r, &tracking, FakeGit.ok(0, remote_sha ++ "\n", "")),
+        try call(&r, &.{ git_exe, "-C", dir, "rev-list", "--count", range }, FakeGit.ok(0, "25\n", "")),
+        try call(&r, &.{ git_exe, "-C", dir, "log", "--no-color", "--format=%h %s", "-n", "20", range }, FakeGit.ok(0, log_out.items, "")),
+    } };
+    var c = approvalRequest(.push, "acme/widgets", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\",\"sha\":\"abcdef1\",\"lease\":\"3333333\"}}", .{try r.quoted(dir)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try r.git.finish();
+    const q = c.approval_request;
+    try testing.expectEqual(@as(?[]const u8, null), q.refused);
+    try testing.expectEqualStrings(branch_sha, q.head.?);
+    const p = (try actionOf(&r, c)).push;
+    try testing.expectEqualStrings(branch_sha, p.sha.?);
+    try testing.expectEqualStrings(lease_full, p.lease.?);
+    try testing.expect(std.mem.indexOf(u8, q.display, "25 commits not on origin/feat/x:\n0000000 commit 0\n") != null);
+    try testing.expect(std.mem.indexOf(u8, q.display, "0000013 commit 19\nand 5 more\n") != null);
+
+    // A full lease is taken as it is; no origin/feat/x makes a new branch.
+    r.git = .{ .calls = &.{
+        try call(&r, &get_url, FakeGit.ok(0, "git@github.com:acme/widgets.git\n", "")),
+        try call(&r, &branch_rev, FakeGit.ok(0, branch_sha ++ "\n", "")),
+        try call(&r, &tracking, FakeGit.ok(1, "", "")),
+    } };
+    var fresh = approvalRequest(.push, "acme/widgets", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\",\"lease\":\"{s}\"}}", .{ try r.quoted(dir), lease_full }));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &fresh));
+    try r.git.finish();
+    try testing.expectEqual(@as(?[]const u8, null), fresh.approval_request.refused);
+    try testing.expectEqualStrings(lease_full, (try actionOf(&r, fresh)).push.lease.?);
+    try testing.expect(std.mem.indexOf(u8, fresh.approval_request.display, "New branch") != null);
+
+    // A short lease the repo can't resolve is refused.
+    r.git = .{ .calls = &.{
+        try call(&r, &get_url, FakeGit.ok(0, "git@github.com:acme/widgets.git\n", "")),
+        try call(&r, &branch_rev, FakeGit.ok(0, branch_sha ++ "\n", "")),
+        try call(&r, &.{ git_exe, "-C", dir, "rev-parse", "--verify", "4444444^{commit}" }, FakeGit.ok(128, "", "fatal: Needed a single revision\n")),
+    } };
+    var bad_lease = approvalRequest(.push, "acme/widgets", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"push\",\"cwd\":{s},\"branch\":\"feat/x\",\"lease\":\"4444444\"}}", .{try r.quoted(dir)}));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &bad_lease));
+    try r.git.finish();
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "lease: 4444444 isn't a commit in {s}; give the full id of the commit the remote branch is at.", .{dir}), bad_lease.approval_request.refused.?);
+}
+
+test "a release is made at the commit its target names now, read as the pinned account" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"release\":\"approve\",\"account\":\"work-login\"}}}");
+    const commits = [_][]const u8{ gh_exe, "api", "repos/acme/widgets/commits/main", "--jq", ".sha" };
+    r.git = .{ .calls = &.{ try tokenCall(&r), try pinned(&r, &commits, FakeGit.ok(0, snap_head ++ "\n", "")) } };
+    const release_action = "{\"kind\":\"release\",\"repo\":\"acme/widgets\",\"tag\":\"v1.2.0\",\"target\":\"main\",\"title\":\"One\",\"notes\":\"n\",\"target_ref\":\"theirs\"}";
+    var c = approvalRequest(.release, "acme/widgets", release_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try r.git.finish();
+    try testing.expectEqual(@as(?[]const u8, null), c.approval_request.refused);
+    const rel = (try actionOf(&r, c)).release;
+    try testing.expectEqualStrings(snap_head, rel.target);
+    try testing.expectEqualStrings("main", rel.target_ref.?);
+    try testing.expect(std.mem.indexOf(u8, c.approval_request.display, "Target: " ++ snap_head ++ " (main)\n") != null);
+
+    // A target GitHub can't find, or a reply that isn't a commit id, refuses the request.
+    r.git = .{ .calls = &.{ try tokenCall(&r), try pinned(&r, &commits, FakeGit.ok(1, "", "gh: No commit found for SHA: main (HTTP 422)\n")) } };
+    var missing = approvalRequest(.release, "acme/widgets", release_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &missing));
+    try r.git.finish();
+    try testing.expectEqualStrings("gh api commits: gh: No commit found for SHA: main (HTTP 422)", missing.approval_request.refused.?);
+    r.git = .{ .calls = &.{ try tokenCall(&r), try pinned(&r, &commits, FakeGit.ok(0, "null\n", "")) } };
+    var odd = approvalRequest(.release, "acme/widgets", release_action);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &odd));
+    try r.git.finish();
+    try testing.expectEqualStrings("gh api commits: main isn't a commit in acme/widgets.", odd.approval_request.refused.?);
+}
+
+/// An API action as JSON: method and path, and one field when query is given.
+fn apiAction(r: *Rig, method: []const u8, path: []const u8, query: ?[]const u8) ![]const u8 {
+    if (query) |q| return std.fmt.allocPrint(r.a(), "{{\"kind\":\"api\",\"repo\":\"acme/widgets\",\"method\":\"{s}\",\"path\":\"{s}\",\"fields\":[{{\"key\":\"query\",\"value\":{s}}}]}}", .{ method, path, try r.quoted(q) });
+    return std.fmt.allocPrint(r.a(), "{{\"kind\":\"api\",\"repo\":\"acme/widgets\",\"method\":\"{s}\",\"path\":\"{s}\"}}", .{ method, path });
+}
+
+test "pleroma_api can't merge, and a comment, review or release through it takes the stricter rule" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"api\":\"free\",\"comment\":\"approve\",\"release\":\"approve\",\"merge\":\"approve\",\"account\":\"work-login\"}}}");
+    const Merge = struct { method: []const u8, path: []const u8, query: ?[]const u8 = null };
+    const merges = [_]Merge{
+        .{ .method = "PUT", .path = "repos/acme/widgets/pulls/12/merge" },
+        .{ .method = "PUT", .path = "Repos/acme/widgets/pulls/12/merge" },
+        .{ .method = "PUT", .path = "repos/acme/widgets/pulls/12/merge/" },
+        .{ .method = "POST", .path = "repos/acme/widgets/merges" },
+        .{ .method = "POST", .path = "graphql", .query = "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }" },
+    };
+    for (merges) |m| {
+        var c = approvalRequest(.api, "acme/widgets", try apiAction(&r, m.method, m.path, m.query));
+        const ref = (try r.check(sabaoth, &c)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(routing.Code.bad_input, ref.code);
+        try testing.expectEqualStrings("action: that API call merges; ask with pleroma_merge, which pins the head the user approves.", ref.message);
+    }
+    try r.git.finish();
+
+    const Ruled = struct { method: []const u8, path: []const u8, want: model.ApprovalRule };
+    const ruled = [_]Ruled{
+        .{ .method = "POST", .path = "repos/acme/widgets/issues/12/comments", .want = .approve },
+        .{ .method = "PATCH", .path = "repos/acme/widgets/issues/comments/99", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/pulls/12/reviews", .want = .approve },
+        .{ .method = "PATCH", .path = "repos/acme/widgets/releases/7", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/labels", .want = .free },
+        .{ .method = "GET", .path = "repos/acme/widgets/pulls/12/merge", .want = .free },
+        .{ .method = "GET", .path = "repos/acme/widgets/issues/12/comments", .want = .free },
+    };
+    for (ruled) |k| {
+        var c = approvalRequest(.api, "acme/widgets", try apiAction(&r, k.method, k.path, null));
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+        if (c.approval_request.rule != k.want) std.debug.print("{s} {s}\n", .{ k.method, k.path });
+        try testing.expectEqual(@as(?model.ApprovalRule, k.want), c.approval_request.rule);
+    }
+    // A '#' could cut the path short once gh builds the URL: refused before anything runs.
+    var frag = approvalRequest(.api, "acme/widgets", try apiAction(&r, "PUT", "repos/acme/widgets/pulls/12/merge#x", null));
+    const frag_ref = (try r.check(sabaoth, &frag)) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(routing.Code.bad_input, frag_ref.code);
+    try testing.expectEqualStrings("action: an API path can't hold a #; write it out plainly.", frag_ref.message);
+    // The id-based route merges too.
+    var by_id = approvalRequest(.api, "acme/widgets", try apiAction(&r, "PUT", "repositories/123/pulls/12/merge", null));
+    try testing.expectEqualStrings("action: that API call merges; ask with pleroma_merge, which pins the head the user approves.", ((try r.check(sabaoth, &by_id)) orelse return error.TestUnexpectedResult).message);
+    // The api rule still holds when it is the stricter one.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"repos\":{\"acme/*\":{\"api\":\"approve\",\"comment\":\"free\",\"account\":\"work-login\"}}}}" });
+    var strict = approvalRequest(.api, "acme/widgets", try apiAction(&r, "POST", "repos/acme/widgets/issues/12/comments", null));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &strict));
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), strict.approval_request.rule);
+    try r.git.finish();
+}
+
+test "a custom harness's Archon or Familiar isn't woken or resumed while approvals is on" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.srv.ok(.user, .{ .summon = .{ .name = "Iao", .goal = "g", .cwd = r.root, .agent = .custom, .harness = "copilot" } });
+    try r.srv.ok(.user, .{ .sleep = .{ .archon = "iao" } });
+    try r.srv.ok(sabaoth, .{ .spawn = .{ .slug = "bot", .agent = .custom, .harness = "codex" } });
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, null);
+    for ([_]bool{ false, true }) |fresh| {
+        var w: core.Command = .{ .wake = .{ .archon = "Iao", .fresh = fresh } };
+        try testing.expectEqualStrings("Approvals is on and copilot can't be gated.", try r.message(.user, &w));
+        var rs: core.Command = .{ .@"resume" = .{ .familiar = "bot", .fresh = fresh } };
+        try testing.expectEqualStrings("Approvals is on and codex can't be gated.", try r.message(sabaoth, &rs));
+    }
+    // Claude Code agents wake and resume as before.
+    var sab: core.Command = .{ .wake = .{ .archon = "Sabaoth", .fresh = true } };
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(.user, &sab));
+    var fam: core.Command = .{ .@"resume" = .{ .familiar = "fix-auth", .fresh = true } };
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &fam));
+    // Allowed by config: woken and resumed.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"allow_ungated_harnesses\":true}}" });
+    var w2: core.Command = .{ .wake = .{ .archon = "Iao" } };
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(.user, &w2));
+    var rs2: core.Command = .{ .@"resume" = .{ .familiar = "bot" } };
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &rs2));
+    try r.git.finish();
+}
+
+test "an approval request while requests are off is refused, and nothing runs" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"requests\":false}");
+    var c = approvalRequest(.comment, "acme/widgets", comment_action);
+    c.approval_request.rule = .free;
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try testing.expectEqualStrings("Requests are off on this machine: the user does GitHub actions by hand.", c.approval_request.refused.?);
+    try testing.expectEqual(@as(?model.ApprovalRule, null), c.approval_request.rule);
+    try r.git.finish();
 }

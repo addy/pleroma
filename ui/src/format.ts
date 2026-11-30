@@ -41,6 +41,18 @@ export function fit(text: string, width: number): string {
   return out + "…";
 }
 
+/**
+ * One line shown exactly: TAB becomes ⇥, CR ␍, and every other control, zero-width, bidi or invisible-format
+ * character its code point as \u{XX}; spaces and indentation stay. For text the user is asked to approve.
+ */
+export function visible(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f\u{AD}\u{61C}\u{180E}\u{200B}-\u{200F}\u{2028}-\u{202E}\u{2060}-\u{206F}\u{FEFF}]/gu, (ch) => {
+    if (ch === "\t") return "⇥";
+    if (ch === "\r") return "␍";
+    return "\\u{" + ch.codePointAt(0)!.toString(16).toUpperCase() + "}";
+  });
+}
+
 export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }

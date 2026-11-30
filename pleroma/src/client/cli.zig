@@ -17,6 +17,7 @@ const client_mod = @import("client.zig");
 const ops = @import("ops.zig");
 const kamea_text = @import("kamea_text.zig");
 const billing_config = @import("../billing/config.zig");
+const approvals_config = @import("../approvals/config.zig");
 
 const Allocator = std.mem.Allocator;
 const Client = client_mod.Client;
@@ -35,7 +36,7 @@ const not_answering = "Pleroma's server isn't answering. If it isn't running, st
 pub const names = [_][]const u8{
     "status", "summon", "wake",  "sleep", "retire", "asks",  "answer", "dismiss", "pause", "resume",
     "codex",  "whoami", "send",  "reply", "inbox",  "ask",   "state",  "spawn",   "done",  "fail",
-    "oracle", "kamea", "verdict",
+    "oracle", "kamea", "verdict", "approvals", "approve", "deny", "revoke",
 };
 
 pub const usage =
@@ -48,6 +49,9 @@ pub const usage =
     \\  codex show <archon> [--last N]                 an Archon's Codex
     \\  kamea <archon> [--replay]                      an Archon's Kamea: the square, sigil, Attractor and Void
     \\  whoami
+    \\  approvals [on|off]                             the open GitHub requests, or turn approvals on or off
+    \\  approvals requests on|off                      let agents ask Pleroma to run gated actions, or block them and do those actions by hand
+    \\  approve <ask>|--request N [--conditions ci,reviewed,mergeable|none] [--note T] | deny <ask>|--request N [--reason T] | revoke <request>|--request N
     \\  agent mirrors (with PLEROMA_AGENT set):
     \\    send <to> <text> [--reply-to N] | reply <mail> <text> | inbox [--peek]
     \\    ask <text> [--choice C]... | state <state> | done <summary> | fail <reason>
@@ -288,7 +292,88 @@ fn dispatch(l: *Lazy, arena: Allocator, name: []const u8, a: Args) !Outcome {
         try a.only(&.{"notes"}, 2);
         return ops.verdict(try l.get(), arena, .{ .verdict = try parseEnum(model.Verdict, a.pos[1]), .familiar = a.pos[0], .notes = a.value("notes") });
     }
+    if (eql(u8, name, "approvals")) {
+        try a.only(&.{}, null);
+        if (a.pos.len == 2 and eql(u8, a.pos[0], "requests")) {
+            const on = if (eql(u8, a.pos[1], "on")) true else if (eql(u8, a.pos[1], "off")) false else return error.Usage;
+            if (is_agent) {
+                l.local_code = "forbidden";
+                return .{ .refused = "Only the user turns requests on or off." };
+            }
+            return setRequests(l, arena, on);
+        }
+        if (a.pos.len > 1) return error.Usage;
+        if (a.pos.len == 0) return if (is_agent) ops.requests(try l.get(), arena, false) else ops.openRequests(try l.get(), arena);
+        const on = if (eql(u8, a.pos[0], "on")) true else if (eql(u8, a.pos[0], "off")) false else return error.Usage;
+        // An agent never turns its own gate off.
+        if (is_agent) {
+            l.local_code = "forbidden";
+            return .{ .refused = "Only the user turns approvals on or off." };
+        }
+        return setApprovals(l, arena, on);
+    }
+    if (eql(u8, name, "approve")) {
+        try a.only(&.{ "conditions", "note", "request" }, null);
+        const which = try askOrRequest(a);
+        const conditions = if (a.value("conditions")) |v| try parseConditions(arena, v) else null;
+        return userCommand(try l.get(), arena, .{ .approval_decide = .{ .ask = which.ask, .request = which.request, .approve = true, .conditions = conditions, .note = nonBlank(a.value("note")) } }, try std.fmt.allocPrint(arena, "Approved {f}.", .{which}));
+    }
+    if (eql(u8, name, "deny")) {
+        try a.only(&.{ "reason", "request" }, null);
+        const which = try askOrRequest(a);
+        return userCommand(try l.get(), arena, .{ .approval_decide = .{ .ask = which.ask, .request = which.request, .approve = false, .reason = nonBlank(a.value("reason")) } }, try std.fmt.allocPrint(arena, "Denied {f}.", .{which}));
+    }
+    if (eql(u8, name, "revoke")) {
+        try a.only(&.{"request"}, null);
+        if (a.value("request") != null and a.pos.len > 0) return error.Usage;
+        if (a.value("request") == null and a.pos.len != 1) return error.Usage;
+        const request = try parseNum(u64, a.value("request") orelse a.pos[0]);
+        return userCommand(try l.get(), arena, .{ .approval_withdraw = .{ .request = request } }, try std.fmt.allocPrint(arena, "Revoked request {d}.", .{request}));
+    }
     return error.Usage;
+}
+
+/// Writes or removes the approvals marker in the data folder: no server is needed, and
+/// a running serve reads it again at the next launch or wake of an agent.
+fn setApprovals(l: *Lazy, arena: Allocator, on: bool) !Outcome {
+    const data = try paths.absolute(arena, rt.io(), try paths.dataDir(arena, rt.env()));
+    approvals_config.setSwitch(rt.io(), data, on) catch |err| {
+        l.local_code = "error";
+        return .{ .refused = try std.fmt.allocPrint(arena, "Can't write the approvals marker in {s}: {t}.", .{ data, err }) };
+    };
+    return .{ .ok = try std.fmt.allocPrint(arena, "Approvals is {s}. Agents pick it up when they next launch or wake: sleep and wake running ones.", .{if (on) "on" else "off"}) };
+}
+
+/// Writes approvals.requests in config.json, keeping every other key: no server is needed,
+/// and a running serve reads it again at the next launch or wake of an agent.
+fn setRequests(l: *Lazy, arena: Allocator, on: bool) !Outcome {
+    const data = try paths.absolute(arena, rt.io(), try paths.dataDir(arena, rt.env()));
+    approvals_config.setRequests(arena, rt.io(), data, on) catch |err| {
+        l.local_code = "error";
+        return .{ .refused = switch (err) {
+            error.BadConfig => try std.fmt.allocPrint(arena, "config.json in {s} isn't a JSON object with an object for approvals; fix it first.", .{data}),
+            else => try std.fmt.allocPrint(arena, "Can't write config.json in {s}: {t}.", .{ data, err }),
+        } };
+    };
+    return .{ .ok = if (on)
+        "Requests are on: agents ask Pleroma to run gated actions, and you approve them. Agents pick this up at their next launch or wake."
+    else
+        "Requests are off: agents are blocked from gated actions and you do them by hand. Agents pick this up at their next launch or wake." };
+}
+
+/// A value core would refuse as blank is left out.
+fn nonBlank(v: ?[]const u8) ?[]const u8 {
+    const text = v orelse return null;
+    return if (std.mem.trim(u8, text, " \t\r\n").len == 0) null else text;
+}
+
+/// "ci,reviewed,mergeable" in any subset, or "none" for no conditions at all.
+fn parseConditions(arena: Allocator, text: []const u8) ![]const model.Condition {
+    if (std.mem.eql(u8, text, "none")) return &.{};
+    var out: std.ArrayList(model.Condition) = .empty;
+    var parts = std.mem.splitScalar(u8, text, ',');
+    while (parts.next()) |p| try out.append(arena, try parseEnum(model.Condition, p));
+    return out.items;
 }
 
 /// The API billing module's switch, as config.json and PLEROMA_API_BILLING give it to this process.
@@ -353,7 +438,7 @@ fn summon(c: *const Client, arena: Allocator, name: ?[]const u8, goal: []const u
     return .{ .ok = "Summoned." };
 }
 
-const AskView = struct { seq: u64, archon: []const u8 = "", archon_name: []const u8, agent_name: []const u8, kind: []const u8, text: []const u8, choices: []const []const u8 };
+const AskView = struct { seq: u64, archon: []const u8 = "", archon_name: []const u8, agent_name: []const u8, kind: []const u8, text: []const u8, choices: []const []const u8, request: ?u64 = null };
 
 fn status(c: *const Client, arena: Allocator) !Outcome {
     const r = switch (try settle(arena, c.get(arena, "/v1/state"))) {
@@ -405,9 +490,14 @@ fn asks(c: *const Client, arena: Allocator) !Outcome {
         return .{ .refused = "The server's answer wasn't understood." };
     if (v.asks.len == 0) return .{ .ok = "No open asks." };
     var out: std.ArrayList(u8) = .empty;
+    var shown: ?[]const ops.Display = null;
     for (v.asks, 0..) |k, i| {
         if (i > 0) try out.append(arena, '\n');
         try out.appendSlice(arena, try askLine(arena, k));
+        if (k.request) |req| {
+            if (shown == null) shown = ops.displays(c, arena);
+            for (shown.?) |d| if (d.seq == req) try ops.appendIndented(arena, &out, d.text);
+        }
     }
     return .{ .ok = out.items };
 }
@@ -547,6 +637,26 @@ const Args = struct {
         return out.items;
     }
 };
+
+/// What a decision is about: an ask number given bare, or --request N (never both).
+const Which = struct {
+    ask: ?u64 = null,
+    request: ?u64 = null,
+
+    pub fn format(self: Which, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.request) |n| return w.print("request {d}", .{n});
+        return w.print("ask {d}", .{self.ask.?});
+    }
+};
+
+fn askOrRequest(a: Args) !Which {
+    if (a.value("request")) |raw| {
+        if (a.pos.len != 0) return error.Usage;
+        return .{ .request = try parseNum(u64, raw) };
+    }
+    if (a.pos.len != 1) return error.Usage;
+    return .{ .ask = try parseNum(u64, a.pos[0]) };
+}
 
 fn parseNum(comptime T: type, text: []const u8) !T {
     return std.fmt.parseInt(T, text, 10) catch error.BadValue;

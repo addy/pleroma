@@ -7,6 +7,8 @@ const rt = @import("../rt.zig");
 const testkit = @import("../server/testkit.zig");
 const net = std.Io.net;
 const mcp_mod = @import("mcp.zig");
+const http = @import("../net/http.zig");
+const gh = @import("../approvals/gh.zig");
 
 const testing = std.testing;
 const io = testing.io;
@@ -395,11 +397,13 @@ test "PLEROMA_MCP_LOG records tool names and outcomes, never mail text or tokens
 }
 
 test "tool_names lists every tool in table order" {
-    try testing.expectEqual(@as(usize, 15), mcp_mod.tool_names.len);
+    try testing.expectEqual(@as(usize, 24), mcp_mod.tool_names.len);
     try testing.expectEqualStrings("pleroma_whoami", mcp_mod.tool_names[0]);
     try testing.expectEqualStrings("pleroma_oracle", mcp_mod.tool_names[7]);
     try testing.expectEqualStrings("pleroma_fail", mcp_mod.tool_names[13]);
     try testing.expectEqualStrings("pleroma_verdict", mcp_mod.tool_names[14]);
+    try testing.expectEqualStrings("pleroma_merge", mcp_mod.tool_names[15]);
+    try testing.expectEqualStrings("pleroma_withdraw", mcp_mod.tool_names[23]);
 }
 
 test "pleroma_spawn takes verify and its timeout" {
@@ -521,4 +525,205 @@ test "an Aeon sees whoami, his Codex and the verdict" {
     const req = (try schemaOf(m, fx.a(), "pleroma_verdict")).get("required").?.array.items;
     try testing.expectEqual(@as(usize, 1), req.len);
     try testing.expectEqualStrings("verdict", req[0].string);
+}
+
+const request_tools = [_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_push", "pleroma_release", "pleroma_tag", "pleroma_api", "pleroma_requests", "pleroma_withdraw" };
+
+test "the request tools are listed for an Archon only while approvals is on" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    {
+        // No marker: the tool list is today's.
+        const m = try fx.start("sabaoth", "archon");
+        defer m.destroy();
+        const names = try m.toolNames(fx.a());
+        for (request_tools) |n| try testing.expect(!has(names, n));
+        try testing.expect(has(names, "pleroma_spawn"));
+    }
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    {
+        const m = try fx.start("sabaoth", "archon");
+        defer m.destroy();
+        const names = try m.toolNames(fx.a());
+        for (request_tools) |n| try testing.expect(has(names, n));
+    }
+    {
+        const m = try fx.start("sabaoth/fix-auth", "familiar");
+        defer m.destroy();
+        const names = try m.toolNames(fx.a());
+        for (request_tools) |n| try testing.expect(!has(names, n));
+    }
+    {
+        // With no role known, only what Archons and Familiars share.
+        const m = try Mcp.start(.{ .data = fx.root, .agent = "sabaoth", .token = try fx.token("sabaoth"), .role = "aeon" });
+        defer m.destroy();
+        const names = try m.toolNames(fx.a());
+        for (request_tools) |n| try testing.expect(!has(names, n));
+    }
+}
+
+test "the request tools check their arguments before any request" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    const m = try fx.start("sabaoth", "archon");
+    defer m.destroy();
+    const bad_method = try m.call(fx.a(), "pleroma_merge", "{\"repo\":\"acme/widgets\",\"pr\":12,\"method\":\"yolo\"}", null);
+    try testing.expect(bad_method.is_error);
+    try testing.expectEqualStrings("Argument 'method' isn't a known value.", bad_method.text);
+    const no_body = try m.call(fx.a(), "pleroma_comment", "{\"repo\":\"acme/widgets\",\"number\":12}", null);
+    try testing.expectEqualStrings("Argument 'body' is required.", no_body.text);
+    const bad_fields = try m.call(fx.a(), "pleroma_api", "{\"repo\":\"me/scratch\",\"method\":\"POST\",\"path\":\"repos/acme/widgets/labels\",\"fields\":{\"name\":3}}", null);
+    try testing.expectEqualStrings("Argument 'fields' must be an object of strings.", bad_fields.text);
+    const bad_event = try m.call(fx.a(), "pleroma_review", "{\"repo\":\"acme/widgets\",\"pr\":12,\"event\":\"LGTM\",\"body\":\"x\"}", null);
+    try testing.expectEqualStrings("Argument 'event' isn't a known value.", bad_event.text);
+    const bad_request = try m.call(fx.a(), "pleroma_withdraw", "{\"request\":\"41\"}", null);
+    try testing.expectEqualStrings("Argument 'request' must be a non-negative integer.", bad_request.text);
+}
+
+/// A server that records each command body and answers it as a free request.
+const Recorder = struct {
+    server: http.Server,
+    bodies: std.ArrayList([]const u8) = .empty,
+    task: ?std.Io.Future(@typeInfo(@TypeOf(http.Server.serve)).@"fn".return_type.?) = null,
+    port: u16 = 0,
+
+    fn start(s: *Recorder) !void {
+        s.* = .{ .server = http.Server.init(gpa, .{}) };
+        try s.server.route(.POST, "/v1/command", commandH, s);
+        s.port = try s.server.listen();
+        s.task = try rt.io().concurrent(http.Server.serve, .{&s.server});
+    }
+
+    fn stop(s: *Recorder) void {
+        if (s.task) |*t| {
+            s.server.stop();
+            t.await(rt.io()) catch {};
+        }
+        s.server.deinit();
+        for (s.bodies.items) |b| gpa.free(b);
+        s.bodies.deinit(gpa);
+    }
+
+    fn commandH(ctx: ?*anyopaque, _: std.mem.Allocator, req: *const http.Request, res: *http.Response) anyerror!void {
+        const s: *Recorder = @ptrCast(@alignCast(ctx.?));
+        try s.bodies.append(gpa, try gpa.dupe(u8, req.body));
+        try res.json(200, "{\"ok\":true,\"events\":[{\"seq\":41,\"ev\":{\"approval_requested\":{\"rule\":\"free\"}}}],\"names\":{}}");
+    }
+
+    /// The action the last command asked for.
+    fn lastAction(s: *Recorder, arena: std.mem.Allocator) !gh.Action {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, s.bodies.items[s.bodies.items.len - 1], .{ .allocate = .alloc_always });
+        const text = v.object.get("command").?.object.get("approval_request").?.object.get("action").?.string;
+        return gh.parseAction(arena, text);
+    }
+};
+
+test "the request tools send the action their arguments name" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var rec: Recorder = undefined;
+    try rec.start();
+    defer rec.stop();
+    const sj = try std.fmt.allocPrint(a, "{{\"port\":{d},\"pid\":1,\"admin_token\":\"a\",\"version\":\"0.0.0\",\"started_ms\":1}}", .{rec.port});
+    try tmp.dir.writeFile(io, .{ .sub_path = "server.json", .data = sj });
+    try tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    const m = try Mcp.start(.{ .data = root, .agent = "sabaoth", .token = "t", .role = "archon" });
+    defer m.destroy();
+
+    // pleroma_push: the remote defaults to origin, no lease unless given.
+    var r = try m.call(a, "pleroma_push", "{\"cwd\":\"C:\\\\w\",\"branch\":\"feat\"}", null);
+    try testing.expect(!r.is_error);
+    var act = try rec.lastAction(a);
+    try testing.expectEqualStrings("origin", act.push.remote);
+    try testing.expectEqualStrings("feat", act.push.branch);
+    try testing.expectEqualStrings("C:\\w", act.push.cwd);
+    try testing.expect(act.push.lease == null);
+    r = try m.call(a, "pleroma_push", "{\"cwd\":\"C:\\\\w\",\"branch\":\"feat\",\"remote\":\"fork\",\"lease\":\"abc123\"}", null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expectEqualStrings("fork", act.push.remote);
+    try testing.expectEqualStrings("abc123", act.push.lease.?);
+
+    // pleroma_tag: the remote defaults to origin.
+    r = try m.call(a, "pleroma_tag", "{\"cwd\":\"C:\\\\w\",\"tag\":\"v1\"}", null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expectEqualStrings("origin", act.tag.remote);
+    try testing.expectEqualStrings("v1", act.tag.tag);
+
+    // pleroma_release: draft and prerelease default to false, and are carried when set.
+    const rel = "\"repo\":\"acme/widgets\",\"tag\":\"v1\",\"target\":\"abc\",\"title\":\"T\",\"notes\":\"N\"";
+    r = try m.call(a, "pleroma_release", try std.fmt.allocPrint(a, "{{{s}}}", .{rel}), null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expect(!act.release.draft and !act.release.prerelease);
+    r = try m.call(a, "pleroma_release", try std.fmt.allocPrint(a, "{{{s},\"draft\":true,\"prerelease\":true}}", .{rel}), null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expect(act.release.draft and act.release.prerelease);
+    try testing.expectEqualStrings("N", act.release.notes);
+
+    // pleroma_comment: reply_to is carried, and absent unless given.
+    r = try m.call(a, "pleroma_comment", "{\"repo\":\"acme/widgets\",\"number\":12,\"body\":\"hi\"}", null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expectEqual(@as(u64, 12), act.comment.number);
+    try testing.expect(act.comment.reply_to == null);
+    r = try m.call(a, "pleroma_comment", "{\"repo\":\"acme/widgets\",\"number\":12,\"body\":\"hi\",\"reply_to\":777}", null);
+    try testing.expect(!r.is_error);
+    act = try rec.lastAction(a);
+    try testing.expectEqual(@as(u64, 777), act.comment.reply_to.?);
+}
+
+test "the push tool describes what it pushes" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    const m = try fx.start("sabaoth", "archon");
+    defer m.destroy();
+    const v = try m.rpc(fx.a(), "tools/list", "{}");
+    for (v.object.get("result").?.object.get("tools").?.array.items) |t| {
+        if (!std.mem.eql(u8, t.object.get("name").?.string, "pleroma_push")) continue;
+        const d = t.object.get("description").?.string;
+        try testing.expect(std.mem.find(u8, d, "Pushes your local branch <branch>'s current commit to <remote>/<branch> (Pleroma reads the commit when you ask).") != null);
+        return;
+    }
+    return error.NoSuchTool;
+}
+
+test "an allocation failure reading list arguments is an error, not an empty list" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"fields\":{\"k\":\"v\"},\"list\":[\"x\"]}", .{ .allocate = .alloc_always });
+    var args: mcp_mod.Args = .{ .arena = failing.allocator(), .obj = v.object };
+    _ = args.fields("fields");
+    try testing.expect(args.check() != null);
+    args.bad = null;
+    _ = args.strings("list");
+    try testing.expect(args.check() != null);
+}
+
+test "the request tools are hidden while requests are off" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"approvals\":{\"requests\":false}}" });
+    const m = try fx.start("sabaoth", "archon");
+    defer m.destroy();
+    const names = try m.toolNames(fx.a());
+    for (request_tools) |n| try testing.expect(!has(names, n));
+    try testing.expect(has(names, "pleroma_spawn"));
 }

@@ -6,7 +6,7 @@ import { App } from "./app";
 import { Store } from "./store";
 import { ApiClient } from "./api/client";
 import { startFake, type FakeServer } from "../dev/fake-server";
-import { sketchState, emptyState, withAsks, aeonState, T0 } from "../dev/fixtures";
+import { sketchState, emptyState, withAsks, aeonState, approvalState, approvedState, mergeRequest, T0 } from "../dev/fixtures";
 import { RGBA } from "@opentui/core";
 import { noteColor } from "./components/theme";
 import { askIcon, engineIcon, linkIcon } from "./components/icons";
@@ -17,7 +17,7 @@ import type { StateView } from "./api/types";
 type Setup = Awaited<ReturnType<typeof testRender>>;
 interface Rig { fake: FakeServer; store: Store; t: Setup; quits: number; now: { ms: number } }
 
-async function rig(state: StateView = sketchState(), opts: { tickMs?: number } = {}): Promise<Rig> {
+async function rig(state: StateView = sketchState(), opts: { tickMs?: number; width?: number; height?: number } = {}): Promise<Rig> {
   const fake = await startFake({ state });
   const client = new ApiClient({ dataDir: fake.dataDir });
   const store = new Store({ client, minBackoffMs: 20, maxBackoffMs: 160 });
@@ -25,7 +25,7 @@ async function rig(state: StateView = sketchState(), opts: { tickMs?: number } =
   await act(async () => {
     r.t = await testRender(
       <App store={store} client={client} now={() => r.now.ms} tzOffsetMin={0} onQuit={() => r.quits++} tickMs={opts.tickMs} />,
-      { width: 120, height: 30 },
+      { width: opts.width ?? 120, height: opts.height ?? 30 },
     );
   });
   // From here on, frames come from real network replies: React's act bookkeeping doesn't apply.
@@ -557,5 +557,180 @@ test("a click selects an Aeon", async () => {
   const x = Bun.stringWidth(lines[y]!.slice(0, lines[y]!.indexOf("✧ Horos"))) + 2;
   await r.t.mockMouse.click(x, y);
   await frameWith(r, has("[enter] jump  " + tail));
+  await done(r);
+});
+
+// ---- approvals ----------------------------------------------------------------
+
+test("an approval ask shows its tag and keys", async () => {
+  const r = await rig(approvalState());
+  const f = await frameWith(r, has("approval"));
+  expect(f).toContain("[a]pprove  [d]eny  [enter] jump");
+  await done(r);
+});
+
+test("a opens approve with the request's conditions; enter sends it", async () => {
+  const r = await rig(approvalState());
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  const f = await frameWith(r, has("Approve · Sabaoth"));
+  expect(f).toContain("[x] CI green");
+  expect(f).toContain("[x] reviewed");
+  expect(f).toContain("[x] mergeable");
+  r.t.mockInput.pressEnter();
+  await until(() => r.fake.commands.length === 1);
+  expect(r.fake.commands[0]).toEqual({ approval_decide: { ask: 60, approve: true, conditions: ["ci", "reviewed", "mergeable"] } });
+  await frameWith(r, has("Approved Sabaoth."));
+  await done(r);
+});
+
+test("space toggles the focused condition, tab moves, typing is the note", async () => {
+  const r = await rig(approvalState());
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  await frameWith(r, has("Approve · Sabaoth"));
+  r.t.mockInput.pressKey(" ");
+  await frameWith(r, has("[ ] CI green"));
+  r.t.mockInput.pressTab();
+  r.t.mockInput.pressKey(" ");
+  await frameWith(r, has("[ ] reviewed"));
+  await r.t.mockInput.typeText("ship it");
+  const f = await frameWith(r, has("Note: ship it"));
+  expect(f).toContain("[x] mergeable");
+  r.t.mockInput.pressEnter();
+  await until(() => r.fake.commands.length === 1);
+  expect(r.fake.commands[0]).toEqual({ approval_decide: { ask: 60, approve: true, conditions: ["mergeable"], note: "ship it" } });
+  await done(r);
+});
+
+test("d opens deny; enter sends the reason, blank leaves it out", async () => {
+  const r = await rig(approvalState());
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("d");
+  await frameWith(r, has("Deny · Sabaoth"));
+  await r.t.mockInput.typeText("wrong branch");
+  r.t.mockInput.pressEnter();
+  await until(() => r.fake.commands.length === 1);
+  expect(r.fake.commands[0]).toEqual({ approval_decide: { ask: 60, approve: false, reason: "wrong branch" } });
+  await frameWith(r, has("Denied Sabaoth."));
+  r.fake.commands.length = 0;
+  r.t.mockInput.pressKey("d");
+  await frameWith(r, has("Deny · Sabaoth"));
+  r.t.mockInput.pressEnter();
+  await until(() => r.fake.commands.length === 1);
+  expect(r.fake.commands[0]).toEqual({ approval_decide: { ask: 60, approve: false } });
+  await done(r);
+});
+
+test("a non-merge request has no conditions to send or show", async () => {
+  const s = approvalState();
+  s.requests = [mergeRequest({ kind: "comment", conditions: [], summary: "comment on acme/widgets#12", display: "comment on acme/widgets#12\n\nGood catch." })];
+  const r = await rig(s);
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  const f = await frameWith(r, has("Approve · Sabaoth"));
+  expect(f).not.toContain("CI green");
+  await r.t.mockInput.typeText("ok go");
+  r.t.mockInput.pressEnter();
+  await until(() => r.fake.commands.length === 1);
+  expect(r.fake.commands[0]).toEqual({ approval_decide: { ask: 60, approve: true, note: "ok go" } });
+  await done(r);
+});
+
+test("the approve dialog at 40 columns shows the body's first lines and what is below", async () => {
+  const r = await rig(approvalState(), { width: 40, height: 18 });
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  const f = await frameWith(r, has("Approve · Sabaoth"));
+  const rows = f.split("\n");
+  expect(rows.every((l) => Bun.stringWidth(l) <= 40)).toBe(true);
+  expect(f).toContain("squash acme/widgets#12");
+  expect(f).toMatch(/↓ \d+ more/);
+  expect(f).toContain("Merge when:");
+  expect(f).toContain("Enter approves");
+  r.t.mockInput.pressArrow("down");
+  r.t.mockInput.pressArrow("down");
+  const g = await frameWith(r, (x) => x.includes("↑ 2 more"));
+  expect(g).not.toContain("squash acme/widgets#12");
+  await done(r);
+});
+
+test("a re-approval shows what is new above the request", async () => {
+  const s = approvalState();
+  s.requests = [mergeRequest({ detail: "2 new commits since 3f2a9c1\n9be01d4 Fix flaky upload test" })];
+  const r = await rig(s);
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  const f = await frameWith(r, has("Approve again · Sabaoth"));
+  expect(f).toContain("New since you approved:");
+  expect(f).toContain("9be01d4 Fix flaky upload test");
+  await done(r);
+});
+
+test("the APPROVED block lists merges waiting, and is absent without one", async () => {
+  const r = await rig(approvedState());
+  const f = await frameWith(r, has("APPROVED"));
+  expect(f).toMatch(/Sabaoth +acme\/widgets #12 merge +waits on: ci, reviewed/);
+  expect(f).toMatch(/Iao +acme\/widgets #15 merge +queued/);
+  await done(r);
+  const r2 = await rig(sketchState());
+  expect(await frameWith(r2, has("Sabaoth"))).not.toContain("APPROVED");
+  await done(r2);
+});
+
+test("the ask under an approve dialog closing closes the dialog", async () => {
+  const r = await rig(approvalState());
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("a");
+  await frameWith(r, has("Approve · Sabaoth"));
+  r.fake.setState({ ...sketchState(), seq: 90, asks: [] });
+  const f = await frameWith(r, has("That ask was closed."));
+  expect(f).not.toContain("Approve · Sabaoth");
+  await done(r);
+});
+
+test("the deny dialog at 40 columns", async () => {
+  const r = await rig(approvalState(), { width: 40, height: 18 });
+  await frameWith(r, has("approval"));
+  r.t.mockInput.pressKey("d");
+  const f = await frameWith(r, has("Deny · Sabaoth"));
+  expect(f.split("\n").every((l) => Bun.stringWidth(l) <= 40)).toBe(true);
+  expect(f).toContain("squash acme/widgets#12");
+  expect(f).toContain("Reason (optional):");
+  expect(f).toContain("Enter denies");
+  await done(r);
+});
+
+test("the APPROVED block fits a short terminal", async () => {
+  const s = approvedState();
+  s.requests = [s.requests![0]!];
+  const r = await rig(s, { width: 40, height: 20 });
+  const f = await frameWith(r, has("APPROVED"));
+  const rows = f.replace(/\n$/, "").split("\n");
+  expect(rows).toHaveLength(20);
+  expect(rows.every((l) => Bun.stringWidth(l) <= 40)).toBe(true);
+  expect(f).toContain("waits on: ci");
+  expect(f).toContain("[k]amea"); // the key bar still shows below it
+  expect(f).toContain("ARCHONS");
+  await done(r);
+});
+
+test("an APPROVED row shows its request number and can be revoked", async () => {
+  const r = await rig(approvedState());
+  const f = await frameWith(r, has("APPROVED"));
+  expect(f).toMatch(/Sabaoth +acme\/widgets #12 merge +waits on: ci, reviewed +request 8/);
+  expect(f).toMatch(/Iao +acme\/widgets #15 merge +queued +request 9/);
+  // Tab through ARCHONS to APPROVED, then revoke the first row.
+  for (let i = 0; i < 4 && !(await (async () => { await r.t.renderOnce(); return r.t.captureCharFrame().includes("[r]evoke"); })()); i++) {
+    r.t.mockInput.pressTab();
+    await Bun.sleep(30);
+  }
+  const g = await frameWith(r, has("[r]evoke"));
+  expect(g).toContain("[r]evoke");
+  r.t.mockInput.pressKey("r");
+  await frameWith(r, has("Revoke request 8?"));
+  r.t.mockInput.pressEnter();
+  await frameWith(r, (x) => x.includes("Revoked request 8."));
+  expect(r.fake.commands[0]).toEqual({ approval_withdraw: { request: 8 } });
   await done(r);
 });

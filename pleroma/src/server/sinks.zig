@@ -163,6 +163,7 @@ pub const LogSink = struct {
             .run_verify => |e| e.agent,
             .cancel_verify => |e| e.agent,
             .write_packet => |e| e.agent,
+            .run_approval => |e| return self.log.write(.debug, "effect {t} {d}", .{ effect, e.request }),
         };
         self.log.write(.debug, "effect {t} {s}", .{ effect, who });
     }

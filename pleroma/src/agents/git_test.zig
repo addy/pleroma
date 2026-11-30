@@ -16,7 +16,9 @@ const Allocator = std.mem.Allocator;
 /// finish(). Later tasks import it for the Git they hand to the packer and preflight.
 pub const FakeGit = struct {
     pub const Reply = union(enum) { result: run.Result, err: anyerror };
-    pub const Call = struct { argv: []const []const u8, reply: Reply };
+    /// token: the GH_TOKEN the call must get through runEnv; null: it must come through run,
+    /// with serve's own environment.
+    pub const Call = struct { argv: []const []const u8, reply: Reply, token: ?[]const u8 = null };
 
     calls: []const Call,
     next: usize = 0,
@@ -25,7 +27,7 @@ pub const FakeGit = struct {
     bad_len: usize = 0,
 
     pub fn runner(self: *FakeGit) run.Runner {
-        return .{ .ctx = self, .runFn = runErased };
+        return .{ .ctx = self, .runFn = runErased, .runEnvFn = runEnvErased };
     }
 
     /// A reply of exit code, stdout and stderr.
@@ -34,8 +36,18 @@ pub const FakeGit = struct {
     }
 
     fn runErased(ctx: ?*anyopaque, arena: Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32) anyerror!run.Result {
-        _ = arena;
         const self: *FakeGit = @ptrCast(@alignCast(ctx.?));
+        return self.take(arena, argv, stdin, timeout_ms, null);
+    }
+
+    fn runEnvErased(ctx: ?*anyopaque, arena: Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, env: *const std.process.Environ.Map) anyerror!run.Result {
+        const self: *FakeGit = @ptrCast(@alignCast(ctx.?));
+        return self.take(arena, argv, stdin, timeout_ms, env.get("GH_TOKEN") orelse "(none)");
+    }
+
+    /// The reply is copied into the caller's arena, as ProcessRunner's is (a token's output is
+    /// zeroed after use).
+    fn take(self: *FakeGit, arena: Allocator, argv: []const []const u8, stdin: ?[]const u8, timeout_ms: u32, token: ?[]const u8) anyerror!run.Result {
         if (self.next >= self.calls.len) {
             self.note("extra call #{d}: {f}", .{ self.next, Show{ .argv = argv } });
             return error.UnexpectedCall;
@@ -50,8 +62,13 @@ pub const FakeGit = struct {
             self.note("call #{d}: stdin or timeout wrong ({d} ms)", .{ self.next - 1, timeout_ms });
             return error.UnexpectedCall;
         }
+        const same_token = if (call.token) |want| (if (token) |got| std.mem.eql(u8, want, got) else false) else token == null;
+        if (!same_token) {
+            self.note("call #{d}: wanted token {s}, got {s}", .{ self.next - 1, call.token orelse "(run)", token orelse "(run)" });
+            return error.UnexpectedCall;
+        }
         return switch (call.reply) {
-            .result => |r| r,
+            .result => |r| .{ .code = r.code, .stdout = try arena.dupe(u8, r.stdout), .stderr = try arena.dupe(u8, r.stderr) },
             .err => |e| e,
         };
     }

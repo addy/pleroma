@@ -5,6 +5,8 @@ const kit = @import("testkit.zig");
 const api = @import("api.zig");
 const routing = @import("../core/routing.zig");
 const model = @import("../core/model.zig");
+const core = @import("../core/core.zig");
+const hub_mod = @import("hub.zig");
 
 const gpa = testing.allocator;
 
@@ -1111,4 +1113,242 @@ test "the state view lists Aeons apart from Archons, and an Aeon's own whoami an
     const md = (try f.json(cx.body)).object.get("markdown").?.string;
     try testing.expect(contains(md, "horos-own-note"));
     try testing.expect(!contains(md, "sabaoth-only-note"));
+}
+
+// ---- approvals ----------------------------------------------------------------
+
+const merge_request_json = "{\"approval_request\":{\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"summary\":\"Merge it, it's fine\",\"display\":\"trust me\",\"action\":\"{\\\"kind\\\":\\\"merge\\\",\\\"repo\\\":\\\"acme/widgets\\\",\\\"pr\\\":12,\\\"method\\\":\\\"squash\\\"}\",\"rule\":\"free\",\"login\":\"someone\",\"head\":\"abcdef1\",\"conditions\":[\"ci\"],\"refused\":null}}";
+
+test "an approval request with no preflight wired is refused, whatever it carries" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    const res = try f.agentCommand("sabaoth", merge_request_json);
+    try testing.expectEqual(@as(u16, 409), res.status);
+    try testing.expect(contains(res.body, "Approvals needs Pleroma's agents on."));
+    f.srv.hub.drain();
+    try testing.expectEqual(@as(usize, 0), f.srv.st.requests.items.len);
+}
+
+/// A preflight that notes what an approval_request looked like when it arrived, then refuses it.
+const SeenRequest = struct {
+    calls: usize = 0,
+    rule: ?model.ApprovalRule = .free,
+    login_null: bool = false,
+    head_null: bool = false,
+    conditions: usize = 99,
+    summary_len: usize = 99,
+    display_len: usize = 99,
+    refused_null: bool = false,
+    kind: model.ApprovalKind = .api,
+    repo_kept: bool = false,
+    action_kept: bool = false,
+
+    fn check(ctx: ?*anyopaque, arena: std.mem.Allocator, hub: *hub_mod.Hub, caller: routing.Caller, cmd: *core.Command) anyerror!?routing.Refusal {
+        _ = .{ arena, hub, caller };
+        const self: *SeenRequest = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        const q = cmd.approval_request;
+        self.rule = q.rule;
+        self.login_null = q.login == null;
+        self.head_null = q.head == null;
+        self.conditions = q.conditions.len;
+        self.summary_len = q.summary.len;
+        self.display_len = q.display.len;
+        self.refused_null = q.refused == null;
+        self.kind = q.kind;
+        self.repo_kept = std.mem.eql(u8, q.repo, "acme/widgets");
+        self.action_kept = std.mem.startsWith(u8, q.action, "{\"kind\":\"merge\"");
+        return .{ .code = .bad_state, .message = "seen" };
+    }
+};
+
+test "preflight sees an approval request with the fields it owns cleared" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    var seen: SeenRequest = .{};
+    f.srv.api.preflight = .{ .ctx = &seen, .checkFn = SeenRequest.check };
+    const res = try f.agentCommand("sabaoth", merge_request_json);
+    try testing.expectEqual(@as(u16, 409), res.status);
+    try testing.expect(contains(res.body, "seen"));
+    try testing.expectEqual(@as(usize, 1), seen.calls);
+    try testing.expectEqual(@as(?model.ApprovalRule, null), seen.rule);
+    try testing.expect(seen.login_null);
+    try testing.expect(seen.head_null);
+    try testing.expectEqual(@as(usize, 0), seen.conditions);
+    try testing.expectEqual(@as(usize, 0), seen.summary_len);
+    try testing.expectEqual(@as(usize, 0), seen.display_len);
+    try testing.expect(seen.refused_null);
+    // What the caller asks for stays for preflight to check.
+    try testing.expectEqual(model.ApprovalKind.merge, seen.kind);
+    try testing.expect(seen.repo_kept);
+    try testing.expect(seen.action_kept);
+    // A client may leave out summary and display: preflight fills them in.
+    const bare = try f.agentCommand("sabaoth", "{\"approval_request\":{\"kind\":\"comment\",\"repo\":\"acme/widgets\",\"action\":\"{}\"}}");
+    try testing.expectEqual(@as(u16, 409), bare.status);
+    try testing.expect(contains(bare.body, "seen"));
+    try testing.expectEqual(@as(usize, 2), seen.calls);
+}
+
+test "with no requests the state view and the ask queue are byte for byte as before" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    _ = try f.agentCommand("sabaoth", "{\"ask\":{\"text\":\"Clerk or Auth.js?\"}}");
+    f.srv.hub.drain();
+    const k = f.srv.st.asks.items[0];
+    const ask = try std.fmt.allocPrint(f.a(), "{{\"seq\":{d},\"ts\":{d},\"archon\":\"sabaoth\",\"archon_name\":\"Sabaoth\",\"agent\":\"sabaoth\",\"agent_name\":\"Sabaoth\",\"kind\":\"question\",\"text\":\"Clerk or Auth.js?\",\"choices\":[]}}", .{ k.seq, k.ts });
+    const st = (try f.srv.user(f.a(), .GET, "/v1/state", null)).body;
+    try testing.expect(std.mem.endsWith(u8, st, try std.fmt.allocPrint(f.a(), ",\"aeons\":[],\"asks\":[{s}]}}", .{ask})));
+    try testing.expect(!contains(st, "\"requests\""));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(f.a(), "{{\"ok\":true,\"asks\":[{s}]}}", .{ask}), (try f.srv.user(f.a(), .GET, "/v1/asks", null)).body);
+}
+
+const head1 = "3f2a9c1d0e5b7a8c9f0e1d2c3b4a5f6e7d8c9b0a";
+const every_condition = [_]model.Condition{ .ci, .reviewed };
+
+/// A request as preflight fills it, filed straight with the hub.
+fn fileRequest(f: *Fixture, archon: []const u8, kind: model.ApprovalKind, summary: []const u8) !void {
+    try f.srv.ok(.{ .agent = archon }, .{ .approval_request = .{
+        .kind = kind,
+        .repo = "acme/widgets",
+        .summary = summary,
+        .display = "the whole of it",
+        .action = "{}",
+        .rule = .approve,
+        .login = "work-login",
+        .head = if (kind == .merge) head1 else null,
+        .conditions = if (kind == .merge) &every_condition else &.{},
+    } });
+}
+
+fn requestsIn(f: *Fixture, body: []const u8) ![]const std.json.Value {
+    const v = try f.json(body);
+    const list = v.object.get("requests") orelse return &.{};
+    return list.array.items;
+}
+
+test "the state view shows open requests, and GET /v1/approvals each caller's" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    try f.srv.ok(.user, .{ .summon = .{ .name = "Iao", .goal = "g", .cwd = "C:\\x" } });
+    try fileRequest(&f, "sabaoth", .merge, "squash acme/widgets#12");
+    try fileRequest(&f, "iao", .comment, "comment on acme/widgets#12");
+    const mine = f.srv.st.requests.items[0];
+    const theirs = f.srv.st.requests.items[1];
+
+    const st = (try f.srv.user(f.a(), .GET, "/v1/state", null)).body;
+    const reqs = try requestsIn(&f, st);
+    try testing.expectEqual(@as(usize, 2), reqs.len);
+    const r0 = reqs[0].object;
+    try testing.expectEqual(@as(usize, 15), r0.count());
+    try testing.expect(r0.get("note").? == .null);
+    try testing.expect(r0.get("number").? == .null);
+    try testing.expectEqual(@as(i64, @intCast(mine.seq)), r0.get("seq").?.integer);
+    try testing.expectEqualStrings("sabaoth", r0.get("archon").?.string);
+    try testing.expectEqualStrings("Sabaoth", r0.get("archon_name").?.string);
+    try testing.expectEqualStrings("merge", r0.get("kind").?.string);
+    try testing.expectEqualStrings("acme/widgets", r0.get("repo").?.string);
+    try testing.expectEqualStrings("squash acme/widgets#12", r0.get("summary").?.string);
+    try testing.expectEqualStrings("the whole of it", r0.get("display").?.string);
+    try testing.expectEqualStrings("pending", r0.get("status").?.string);
+    try testing.expectEqualStrings(head1, r0.get("head").?.string);
+    try testing.expectEqual(@as(usize, 2), r0.get("conditions").?.array.items.len);
+    try testing.expectEqualStrings("reviewed", r0.get("conditions").?.array.items[1].string);
+    try testing.expectEqual(@as(i64, @intCast(mine.ask.?)), r0.get("ask").?.integer);
+    try testing.expect(r0.get("detail").? == .null);
+    try testing.expectEqualStrings("work-login", r0.get("login").?.string);
+    try testing.expectEqualStrings("Iao", reqs[1].object.get("archon_name").?.string);
+    try testing.expect(reqs[1].object.get("head").? == .null);
+    // Each approval ask names its request; it comes last.
+    const asks = (try f.json(st)).object.get("asks").?.array.items;
+    try testing.expectEqual(@as(usize, 2), asks.len);
+    try testing.expectEqual(@as(i64, @intCast(mine.seq)), asks[0].object.get("request").?.integer);
+    try testing.expect(contains(st, try std.fmt.allocPrint(f.a(), "\"choices\":[],\"request\":{d}}}", .{mine.seq})));
+
+    // GET /v1/approvals: the user sees all, an agent its Archon's.
+    try testing.expectEqual(@as(usize, 2), (try requestsIn(&f, (try f.srv.user(f.a(), .GET, "/v1/approvals", null)).body)).len);
+    for ([_][]const u8{ "sabaoth", "sabaoth/fix-auth" }) |who| {
+        const got = try requestsIn(&f, (try f.srv.as(f.a(), who, .GET, "/v1/approvals", null)).body);
+        try testing.expectEqual(@as(usize, 1), got.len);
+        try testing.expectEqual(@as(i64, @intCast(mine.seq)), got[0].object.get("seq").?.integer);
+    }
+    const iao = try requestsIn(&f, (try f.srv.as(f.a(), "iao", .GET, "/v1/approvals", null)).body);
+    try testing.expectEqual(@as(usize, 1), iao.len);
+    try testing.expectEqual(@as(i64, @intCast(theirs.seq)), iao[0].object.get("seq").?.integer);
+
+    // A closed request leaves the state view but stays in the list.
+    try f.srv.ok(.{ .agent = "sabaoth" }, .{ .approval_withdraw = .{ .request = mine.seq } });
+    const after = try requestsIn(&f, (try f.srv.user(f.a(), .GET, "/v1/state", null)).body);
+    try testing.expectEqual(@as(usize, 1), after.len);
+    try testing.expectEqual(@as(i64, @intCast(theirs.seq)), after[0].object.get("seq").?.integer);
+    const listed = try requestsIn(&f, (try f.srv.as(f.a(), "sabaoth", .GET, "/v1/approvals", null)).body);
+    try testing.expectEqual(@as(usize, 1), listed.len);
+    try testing.expectEqualStrings("withdrawn", listed[0].object.get("status").?.string);
+    try f.srv.ok(.{ .agent = "iao" }, .{ .approval_withdraw = .{ .request = theirs.seq } });
+    try testing.expect(!contains((try f.srv.user(f.a(), .GET, "/v1/state", null)).body, "\"requests\""));
+}
+
+test "a request view carries the PR or issue number of its action, and the approval note" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    try f.srv.ok(.{ .agent = "sabaoth" }, .{ .approval_request = .{ .kind = .merge, .repo = "acme/widgets", .summary = "s", .display = "d", .action = "{\"kind\":\"merge\",\"repo\":\"acme/widgets\",\"pr\":12,\"method\":\"squash\"}", .rule = .approve, .login = null, .head = head1, .conditions = &.{} } });
+    try f.srv.ok(.{ .agent = "sabaoth" }, .{ .approval_request = .{ .kind = .comment, .repo = "acme/widgets", .summary = "s", .display = "d", .action = "{\"kind\":\"comment\",\"repo\":\"acme/widgets\",\"number\":7,\"body\":\"x\"}", .rule = .approve, .login = null, .head = null, .conditions = &.{} } });
+    try f.srv.ok(.{ .agent = "sabaoth" }, .{ .approval_request = .{ .kind = .push, .repo = "acme/widgets", .summary = "s", .display = "d", .action = "{\"kind\":\"push\"}", .rule = .approve, .login = null, .head = null, .conditions = &.{} } });
+    const first = f.srv.st.requests.items[0];
+    try f.srv.ok(.user, .{ .approval_decide = .{ .ask = first.ask.?, .approve = true, .note = "ship it", .conditions = &.{} } });
+    const got = try requestsIn(&f, (try f.srv.user(f.a(), .GET, "/v1/approvals", null)).body);
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try testing.expectEqual(@as(i64, 12), got[0].object.get("number").?.integer);
+    try testing.expectEqualStrings("ship it", got[0].object.get("note").?.string);
+    try testing.expectEqual(@as(i64, 7), got[1].object.get("number").?.integer);
+    try testing.expect(got[1].object.get("note").? == .null);
+    try testing.expect(got[2].object.get("number").? == .null);
+}
+
+test "GET /v1/approvals lists the open requests and the newest 50 closed, with display only for the open" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.srv.world();
+    // The first and the last stay open; the 53 between are withdrawn as they are filed.
+    try fileRequest(&f, "sabaoth", .comment, "open one");
+    var i: usize = 0;
+    while (i < 53) : (i += 1) {
+        try fileRequest(&f, "sabaoth", .comment, "closed one");
+        try f.srv.ok(.{ .agent = "sabaoth" }, .{ .approval_withdraw = .{ .request = f.srv.st.requests.items[f.srv.st.requests.items.len - 1].seq } });
+    }
+    try fileRequest(&f, "sabaoth", .comment, "open one");
+    try testing.expectEqual(@as(usize, 55), f.srv.st.requests.items.len);
+    const got = try requestsIn(&f, (try f.srv.user(f.a(), .GET, "/v1/approvals", null)).body);
+    // 2 open + the newest 50 of the 53 closed.
+    try testing.expectEqual(@as(usize, 52), got.len);
+    var open_n: usize = 0;
+    var prev: i64 = 0;
+    for (got) |r| {
+        const seq = r.object.get("seq").?.integer;
+        try testing.expect(seq > prev);
+        prev = seq;
+        const status = r.object.get("status").?.string;
+        if (std.mem.eql(u8, status, "pending")) {
+            open_n += 1;
+            try testing.expectEqualStrings("the whole of it", r.object.get("display").?.string);
+        } else {
+            try testing.expectEqualStrings("", r.object.get("display").?.string);
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), open_n);
+    // The oldest closed ones are the ones left out.
+    try testing.expectEqual(@as(i64, @intCast(f.srv.st.requests.items[0].seq)), got[0].object.get("seq").?.integer);
+    for (got) |r| {
+        for (f.srv.st.requests.items[1..4]) |old| try testing.expect(r.object.get("seq").?.integer != @as(i64, @intCast(old.seq)));
+    }
 }

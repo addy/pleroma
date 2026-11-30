@@ -3,9 +3,11 @@ import type { Aeon, ApiTally, Archon, Ask, Familiar, Kamea, StateView } from "./
 import { age, clock, engineOf, plural, toneOf, type Engine, type Tone } from "./format";
 
 export interface AskRow { seq: number; archonId: string; archonName: string; agentId: string; agentName: string;
-  kind: string; tag: "question" | "stuck" | "alert"; age: string; text: string; choices: string[]; keys: string;
+  kind: string; tag: "question" | "stuck" | "alert" | "approval"; age: string; text: string; choices: string[]; keys: string;
   /** The engine of the Archon or Aeon the row names; Claude's when neither is in the state. */
   engine: Engine; mark: string; aeon: boolean }
+/** An approved merge still waiting: its Archon, what it is, and what it waits on: "waits on: ci, reviewed", "no conditions" or "queued". */
+export interface ApprovedRow { key: string; seq: number; archonName: string; what: string; waitsOn: string }
 export interface AeonRow { key: string; id: string; name: string; engine: Engine; state: string; tone: Tone; tail: string }
 export interface Row { key: string; kind: "archon" | "familiar" | "finished"; archonId: string; agentId: string | null;
   /** null on the finished row. */
@@ -25,7 +27,9 @@ export interface Detail { archonId: string; name: string; engine: Engine; mark: 
   /** How many of its Familiars are done or failed. */
   finished: number; codex: Array<{ time: string; kind: string; text: string }> }
 export interface ViewModel { counts: { archons: number; familiars: number; asks: number }; summary: string;
-  asks: AskRow[]; aeons: AeonRow[]; idle: string[]; rows: Row[]; detail: Detail | null;
+  asks: AskRow[]; aeons: AeonRow[];
+  /** Approved merges waiting on their conditions or in the merge queue; empty with approvals off. */
+  approved: ApprovedRow[]; idle: string[]; rows: Row[]; detail: Detail | null;
   /** "API Nov $12.40/$100" while the API billing module is on, else null; apiOver: the budget is used up. */
   api: string | null; apiOver: boolean }
 
@@ -64,12 +68,25 @@ function aeonTail(e: Aeon): string {
 }
 
 function askRow(a: Ask, nowMs: number, engine: Engine, mark: string, aeonIds: Set<string>): AskRow {
-  const tag: AskRow["tag"] = a.kind === "question" ? "question" : a.kind === "prompt" ? "stuck" : "alert";
+  const tag: AskRow["tag"] = a.kind === "question" ? "question" : a.kind === "prompt" ? "stuck" : a.kind === "approval" ? "approval" : "alert";
   let keys = "[enter] jump  [d]ismiss";
-  if (tag === "question") keys = "[enter] jump  [a]nswer";
+  if (tag === "approval") keys = "[a]pprove  [d]eny  [enter] jump";
+  else if (tag === "question") keys = "[enter] jump  [a]nswer";
   else if (tag === "stuck" && a.agent !== a.archon && !aeonIds.has(a.archon)) keys = "[enter] jump  [p]ause  [d]ismiss";
   return { seq: a.seq, archonId: a.archon, archonName: a.archon_name, agentId: a.agent, agentName: a.agent_name,
     kind: a.kind, tag, age: age(nowMs - a.ts), text: a.text, choices: a.choices, keys, engine, mark, aeon: aeonIds.has(a.archon) };
+}
+
+/** "acme/widgets #12 merge" from the request's PR number; the repo alone when it has none. */
+function approvedWhat(repo: string, number: number | null): string {
+  return number !== null ? `${repo} #${number} merge` : `${repo} merge`;
+}
+
+function approvedRows(s: StateView): ApprovedRow[] {
+  return (s.requests ?? []).filter((r) => r.kind === "merge" && (r.status === "waiting" || r.status === "queued")).map((r) => ({
+    key: `r:${r.seq}`, seq: r.seq, archonName: r.archon_name, what: approvedWhat(r.repo, r.number),
+    waitsOn: r.status === "queued" ? "queued" : r.conditions.length > 0 ? "waits on: " + r.conditions.join(", ") : "no conditions",
+  }));
 }
 
 function rowsFor(a: Archon, nowMs: number): Row[] {
@@ -142,6 +159,7 @@ export function buildView(s: StateView, nowMs: number, selectedArchon: string | 
       return askRow(a, nowMs, engineOf((owner ?? aeon)?.kind), customMark(owner?.kind, owner?.glyph), aeonIds);
     }),
     aeons: aeons.map((e) => ({ key: `e:${e.id}`, id: e.id, name: e.name, engine: engineOf(e.kind), state: e.state, tone: toneOf(e.state), tail: aeonTail(e) })),
+    approved: approvedRows(s),
     idle: s.archons.filter((a) => a.state === "idle").map((a) => a.name),
     rows: s.archons.flatMap((a) => rowsFor(a, nowMs)),
     detail: chosen ? detailFor(chosen, nowMs, tzOffsetMin) : null,
