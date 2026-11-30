@@ -349,9 +349,12 @@ const tools = [_]Tool{
     .{ .name = "pleroma_tag", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to push a tag from a folder.", .schema = 
     \\{"type":"object","properties":{"cwd":{"type":"string","description":"The repo folder."},"tag":{"type":"string"},"remote":{"type":"string","description":"origin by default."}},"required":["cwd","tag"]}
     , .run = runTag },
-    .{ .name = "pleroma_api", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to make any other GitHub write call: resolving a review thread, requesting reviewers, labels, re-running a workflow, editing or deleting a release. The user sees the method, path and fields.", .schema = 
+    .{ .name = "pleroma_api", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to make any other GitHub write call: resolving a review thread, requesting reviewers, labels, editing or deleting a release. To run, re-run or cancel a workflow, or close a pull request or update its branch, use pleroma_gh. The user sees the method, path and fields.", .schema = 
     \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name; a repos/<owner>/<name>/... path decides it."},"method":{"type":"string","description":"POST, PATCH, PUT or DELETE."},"path":{"type":"string","description":"The API path, such as repos/acme/widgets/labels."},"fields":{"type":"object","additionalProperties":{"type":"string"},"description":"The call's fields."}},"required":["repo","method","path"]}
     , .run = runApi },
+    .{ .name = "pleroma_gh", .who = .{ .archon = true }, .gated = true, .description = "Ask Pleroma to run gh workflow run, gh run cancel, gh run rerun, gh pr close or gh pr update-branch on a repo. args are the words after gh, without -R: Pleroma adds -R <repo>. The user sees the exact command; the result comes by mail.", .schema = 
+    \\{"type":"object","properties":{"repo":{"type":"string","description":"owner/name"},"args":{"type":"array","items":{"type":"string"},"description":"The arguments after gh, such as [\"pr\",\"close\",\"12\",\"--delete-branch\"]; pr close and pr update-branch name the PR (a number or branch). No -R, --repo, URL or @file, and no option left waiting for its value at the end."}},"required":["repo","args"]}
+    , .run = runGh },
     .{ .name = "pleroma_requests", .who = .{ .archon = true }, .gated = true, .description = "List your GitHub requests and where each stands.", .schema = "{\"type\":\"object\",\"properties\":{}}", .run = runRequests },
     .{ .name = "pleroma_withdraw", .who = .{ .archon = true }, .gated = true, .description = "Withdraw a request that is still pending or waiting.", .schema = 
     \\{"type":"object","properties":{"request":{"type":"integer","description":"The request number."}},"required":["request"]}
@@ -551,6 +554,14 @@ fn runApi(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
     const fields = a.fields("fields");
     if (a.check()) |o| return o;
     return ops.request(c, arena, .{ .api = .{ .repo = repo, .method = method, .path = path, .fields = fields } });
+}
+
+fn runGh(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const repo = a.string("repo");
+    // strings reads a missing list as empty; here the list is required.
+    const args = if (a.value("args", true) != null) a.strings("args") else &.{};
+    if (a.check()) |o| return o;
+    return ops.request(c, arena, .{ .gh = .{ .repo = repo, .args = args } });
 }
 
 fn runRequests(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {

@@ -397,13 +397,14 @@ test "PLEROMA_MCP_LOG records tool names and outcomes, never mail text or tokens
 }
 
 test "tool_names lists every tool in table order" {
-    try testing.expectEqual(@as(usize, 24), mcp_mod.tool_names.len);
+    try testing.expectEqual(@as(usize, 25), mcp_mod.tool_names.len);
     try testing.expectEqualStrings("pleroma_whoami", mcp_mod.tool_names[0]);
     try testing.expectEqualStrings("pleroma_oracle", mcp_mod.tool_names[7]);
     try testing.expectEqualStrings("pleroma_fail", mcp_mod.tool_names[13]);
     try testing.expectEqualStrings("pleroma_verdict", mcp_mod.tool_names[14]);
     try testing.expectEqualStrings("pleroma_merge", mcp_mod.tool_names[15]);
-    try testing.expectEqualStrings("pleroma_withdraw", mcp_mod.tool_names[23]);
+    try testing.expectEqualStrings("pleroma_gh", mcp_mod.tool_names[22]);
+    try testing.expectEqualStrings("pleroma_withdraw", mcp_mod.tool_names[24]);
 }
 
 test "pleroma_spawn takes verify and its timeout" {
@@ -527,7 +528,7 @@ test "an Aeon sees whoami, his Codex and the verdict" {
     try testing.expectEqualStrings("verdict", req[0].string);
 }
 
-const request_tools = [_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_push", "pleroma_release", "pleroma_tag", "pleroma_api", "pleroma_requests", "pleroma_withdraw" };
+const request_tools = [_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_push", "pleroma_release", "pleroma_tag", "pleroma_api", "pleroma_gh", "pleroma_requests", "pleroma_withdraw" };
 
 test "the request tools are listed for an Archon only while approvals is on" {
     var fx: Fx = undefined;
@@ -581,6 +582,11 @@ test "the request tools check their arguments before any request" {
     try testing.expectEqualStrings("Argument 'event' isn't a known value.", bad_event.text);
     const bad_request = try m.call(fx.a(), "pleroma_withdraw", "{\"request\":\"41\"}", null);
     try testing.expectEqualStrings("Argument 'request' must be a non-negative integer.", bad_request.text);
+    const no_args = try m.call(fx.a(), "pleroma_gh", "{\"repo\":\"acme/widgets\"}", null);
+    try testing.expect(no_args.is_error);
+    try testing.expectEqualStrings("Argument 'args' is required.", no_args.text);
+    const bad_args = try m.call(fx.a(), "pleroma_gh", "{\"repo\":\"acme/widgets\",\"args\":\"pr close 12\"}", null);
+    try testing.expectEqualStrings("Argument 'args' must be a list of strings.", bad_args.text);
 }
 
 /// A server that records each command body and answers it as a free request.
@@ -681,6 +687,16 @@ test "the request tools send the action their arguments name" {
     try testing.expect(!r.is_error);
     act = try rec.lastAction(a);
     try testing.expectEqual(@as(u64, 777), act.comment.reply_to.?);
+
+    // pleroma_gh: the arguments go as given, in order, and the reply is the other tools'.
+    r = try m.call(a, "pleroma_gh", "{\"repo\":\"acme/widgets\",\"args\":[\"pr\",\"close\",\"12\",\"--delete-branch\"]}", null);
+    try testing.expect(!r.is_error);
+    try testing.expect(std.mem.startsWith(u8, r.text, "Pleroma is running it now"));
+    act = try rec.lastAction(a);
+    try testing.expectEqualStrings("acme/widgets", act.gh.repo);
+    try testing.expectEqual(@as(usize, 4), act.gh.args.len);
+    try testing.expectEqualStrings("pr", act.gh.args[0]);
+    try testing.expectEqualStrings("--delete-branch", act.gh.args[3]);
 }
 
 test "the push tool describes what it pushes" {
@@ -696,6 +712,25 @@ test "the push tool describes what it pushes" {
         if (!std.mem.eql(u8, t.object.get("name").?.string, "pleroma_push")) continue;
         const d = t.object.get("description").?.string;
         try testing.expect(std.mem.find(u8, d, "Pushes your local branch <branch>'s current commit to <remote>/<branch> (Pleroma reads the commit when you ask).") != null);
+        return;
+    }
+    return error.NoSuchTool;
+}
+
+test "pleroma_api points at pleroma_gh for the gh commands" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "approvals.on", .data = "on\n" });
+    const m = try fx.start("sabaoth", "archon");
+    defer m.destroy();
+    const v = try m.rpc(fx.a(), "tools/list", "{}");
+    for (v.object.get("result").?.object.get("tools").?.array.items) |t| {
+        if (!std.mem.eql(u8, t.object.get("name").?.string, "pleroma_api")) continue;
+        const d = t.object.get("description").?.string;
+        try testing.expect(std.mem.find(u8, d, "re-running a workflow") == null);
+        try testing.expect(std.mem.find(u8, d, "pleroma_gh") != null);
         return;
     }
     return error.NoSuchTool;

@@ -862,6 +862,90 @@ test "after gh merges, the PR's state decides where the request goes, not gh's w
     try testing.expectEqual(model.ApprovalStatus.queued, unknown.status);
 }
 
+test "a PR merged after the approval without a merge Pleroma saw through is done as one Pleroma didn't confirm" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    // gh exits 0 for a PR that is already merged (spike S4); the snapshot after it says merged.
+    const already = try mergeThen(a, "! Pull request acme/widgets#12 was already merged\n", snap("MERGED", head1, green, "UNKNOWN"));
+    try testing.expectEqual(model.ApprovalStatus.done, already.status);
+    try testing.expectEqualStrings("merged on GitHub (Pleroma didn't confirm it ran this merge) at head 3f2a9c1", already.detail.?);
+    // A read that still shows it open waits, with no mail: the poller's next snapshot decides.
+    const stale = try mergeThen(a, "! Pull request acme/widgets#12 was already merged\n", snap("OPEN", head1, green, "CLEAN"));
+    try testing.expectEqual(model.ApprovalStatus.waiting, stale.status);
+    try testing.expect(stale.detail == null);
+
+    // The poller finds a waiting merge's PR merged, at another head: done as such, nothing merged.
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.fake.on(.{ .prefix = &snapshot_prefix, .stdout = snap("MERGED", head2, green, "UNKNOWN") });
+    try rig.summon();
+    const seq = try rig.waitingMerge();
+    rig.runner.pollOnce();
+    const v = try rig.view(a, seq);
+    try testing.expectEqual(model.ApprovalStatus.done, v.status);
+    try testing.expectEqualStrings("merged on GitHub (Pleroma didn't confirm it ran this merge) at head c41a7f2, not the approved 3f2a9c1", v.detail.?);
+    try testing.expectEqual(@as(usize, 0), rig.fake.count(gh_exe ++ " pr merge"));
+}
+
+test "a merge whose gh timed out with the PR open waits, and once GitHub shows it merged it is done as unconfirmed" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    // Pleroma's own merge: gh runs past its timeout, and the PR still reads open after it.
+    rig.fake.on(.{ .prefix = &snapshot_prefix, .stdout = snap("OPEN", head1, green, "CLEAN") });
+    rig.fake.on(.{ .prefix = &merge_prefix, .err = error.Timeout });
+    rig.fake.on(.{ .prefix = &snapshot_prefix, .stdout = snap("OPEN", head1, green, "CLEAN") });
+    // GitHub finishes that merge later: the next pass finds it merged.
+    rig.fake.on(.{ .prefix = &snapshot_prefix, .stdout = snap("MERGED", head1, green, "UNKNOWN") });
+    try rig.summon();
+    const seq = try rig.waitingMerge();
+
+    rig.runner.pollOnce();
+    const w = try rig.view(a, seq);
+    try testing.expectEqual(model.ApprovalStatus.waiting, w.status);
+    try testing.expect(w.detail == null);
+    rig.runner.pollOnce();
+
+    // Pleroma may well have made it, so the detail claims neither its merge nor someone else's.
+    const v = try rig.view(a, seq);
+    try testing.expectEqual(model.ApprovalStatus.done, v.status);
+    try testing.expectEqualStrings("merged on GitHub (Pleroma didn't confirm it ran this merge) at head 3f2a9c1", v.detail.?);
+    try testing.expectEqual(@as(usize, 1), rig.fake.count(gh_exe ++ " pr merge"));
+}
+
+test "a done review records its PR's URL, as gh pr review prints none without a TTY" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    rig.fake.on(.{ .prefix = &.{ gh_exe, "pr", "review" } });
+    try rig.runner.start();
+    try rig.summon();
+    const seq = try rig.file(.{ .approval_request = .{
+        .kind = .review,
+        .repo = "acme/widgets",
+        .summary = "review (comment) acme/widgets#12 as @work-login",
+        .display = "review (comment) acme/widgets#12 as @work-login\n" ++ comment_body,
+        .action = "{\"kind\":\"review\",\"repo\":\"acme/widgets\",\"pr\":12,\"event\":\"comment\",\"body\":\"Fixed in 3f2a9c1 ✓\\n\"}",
+        .rule = .free,
+        .login = "work-login",
+    } });
+    try rig.waitStatus(seq, .done, 5000);
+
+    try testing.expectEqualStrings("https://github.com/acme/widgets/pull/12", (try rig.view(a, seq)).detail.?);
+    try testing.expectEqualStrings(comment_body, rig.fake.body.?);
+}
+
 test "a pinned merge's snapshot, compare and merge all act as the pinned account" {
     var rig: Rig = undefined;
     try rig.init();

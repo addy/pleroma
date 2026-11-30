@@ -32,6 +32,9 @@ pub const Action = union(model.ApprovalKind) {
     release: struct { repo: []const u8, tag: []const u8, target: []const u8, title: []const u8, notes: []const u8, draft: bool = false, prerelease: bool = false, target_ref: ?[]const u8 = null },
     tag: struct { cwd: []const u8, remote: []const u8 = "origin", tag: []const u8, url: ?[]const u8 = null },
     api: struct { repo: []const u8, method: []const u8, path: []const u8, fields: []const Field = &.{} },
+    /// One of the gh commands in gh_commands, run as gh <args> -R <repo>: args are the words
+    /// after gh, without -R.
+    gh: struct { repo: []const u8, args: []const []const u8 },
 };
 
 /// An action as one flat JSON object: {"kind":"merge", ...the fields...}.
@@ -264,6 +267,149 @@ fn validFieldKey(s: []const u8) bool {
     return true;
 }
 
+/// The options gh reads for one command: the letters and names that take a value, and those
+/// that take none (gh's own --help is one too). -R and --repo are refused before it is asked.
+const GhSpec = struct {
+    value_short: []const u8 = "",
+    value_long: []const []const u8 = &.{},
+    bool_short: []const u8 = "",
+    bool_long: []const []const u8 = &.{},
+};
+
+/// A gh command a gh action may run, named by its first two arguments, with the options gh
+/// 2.103 gives it. needs_pr: gh refuses it under -R unless it names the PR (a number or a
+/// branch; a URL is refused anyway).
+const GhCommand = struct { group: []const u8, verb: []const u8, spec: GhSpec, needs_pr: bool = false };
+
+const pr_close_spec: GhSpec = .{ .value_short = "c", .value_long = &.{"comment"}, .bool_short = "d", .bool_long = &.{"delete-branch"} };
+
+/// The ones the user gated besides merges, comments, reviews and releases.
+const gh_commands = [_]GhCommand{
+    .{ .group = "workflow", .verb = "run", .spec = .{ .value_short = "Ffr", .value_long = &.{ "field", "raw-field", "ref" }, .bool_long = &.{"json"} } },
+    .{ .group = "run", .verb = "cancel", .spec = .{ .bool_long = &.{"force"} } },
+    .{ .group = "run", .verb = "rerun", .spec = .{ .value_short = "j", .value_long = &.{"job"}, .bool_short = "d", .bool_long = &.{ "debug", "failed" } } },
+    .{ .group = "pr", .verb = "close", .spec = pr_close_spec, .needs_pr = true },
+    .{ .group = "pr", .verb = "update-branch", .spec = .{ .bool_long = &.{"rebase"} }, .needs_pr = true },
+};
+const max_gh_args = 32;
+const max_gh_arg_len = 4096;
+
+fn ghCommand(args: []const []const u8) ?GhCommand {
+    if (args.len < 2) return null;
+    for (gh_commands) |c| {
+        if (std.mem.eql(u8, args[0], c.group) and std.mem.eql(u8, args[1], c.verb)) return c;
+    }
+    return null;
+}
+
+fn named(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+/// How gh reads a run of short options (-d, -dc, -cbye, -j=77), as its flag parser does.
+const ShortRun = struct {
+    /// It reaches R before any value: a second repo.
+    repo: bool = false,
+    /// It holds a letter the command doesn't have.
+    unknown: bool = false,
+    /// The letter whose value it ends on, if any.
+    letter: ?u8 = null,
+    /// Where that value starts in the word; null when it is the next word.
+    at: ?usize = null,
+};
+
+fn shortRun(word: []const u8, spec: GhSpec) ShortRun {
+    var out: ShortRun = .{};
+    var i: usize = 1;
+    while (i < word.len) : (i += 1) {
+        const ch = word[i];
+        if (ch == 'R') return .{ .repo = true };
+        const rest = word[i..];
+        const takes = std.mem.findScalar(u8, spec.value_short, ch) != null;
+        if (!takes and std.mem.findScalar(u8, spec.bool_short, ch) == null) out.unknown = true;
+        // -x=value gives x the rest of the word, a value letter or not.
+        if (rest.len > 2 and rest[1] == '=') {
+            if (takes) {
+                out.letter = ch;
+                out.at = i + 2;
+            }
+            return out;
+        }
+        if (!takes) continue;
+        out.letter = ch;
+        out.at = if (rest.len > 1) i + 1 else null;
+        return out;
+    }
+    return out;
+}
+
+/// How many operands gh reads after the command: the words that are neither options nor
+/// their values.
+fn ghOperands(args: []const []const u8, spec: GhSpec) usize {
+    var n: usize = 0;
+    var i: usize = 2;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (a.len < 2 or a[0] != '-') {
+            n += 1;
+        } else if (a[1] == '-') {
+            if (std.mem.findScalar(u8, a, '=') == null and named(spec.value_long, a[2..])) i += 1;
+        } else {
+            const run = shortRun(a, spec);
+            if (run.letter != null and run.at == null) i += 1;
+        }
+    }
+    return n;
+}
+
+/// Whether gh would give an option in word the word after it.
+fn waitsForValue(word: []const u8, spec: GhSpec) bool {
+    if (word.len < 2 or word[0] != '-') return false;
+    if (word[1] == '-') {
+        const name = word[2..];
+        // An option it doesn't know may take one.
+        return std.mem.findScalar(u8, name, '=') == null and !named(spec.bool_long, name) and !std.mem.eql(u8, name, "help");
+    }
+    const run = shortRun(word, spec);
+    return run.unknown or (run.letter != null and run.at == null);
+}
+
+/// Text an approver can read as it is: valid UTF-8 with no control character (C0, DEL or C1)
+/// and no bidi control that could make it read as something else.
+fn plainText(s: []const u8) bool {
+    const view = std.unicode.Utf8View.init(s) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| switch (cp) {
+        0...0x1f, 0x7f...0x9f, 0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => return false,
+        else => {},
+    };
+    return true;
+}
+
+/// A gh action's arguments: one of gh_commands, written exactly, then the rest, at most
+/// max_gh_args in all and each at most max_gh_arg_len bytes. None may name the repo (-R,
+/// --repo, or an R in a run of short options before any value: runArgv adds it), end the
+/// options ("--" would make that -R an operand), give a URL (gh takes a PR's repo from one over
+/// -R), read a file (@file, key=@file) or hold a control or bidi character. The last may not be
+/// an option waiting for its value, which would be runArgv's -R. pr close and pr update-branch
+/// name the PR.
+fn validGhArgs(args: []const []const u8) bool {
+    if (args.len > max_gh_args) return false;
+    const command = ghCommand(args) orelse return false;
+    for (args) |arg| {
+        if (arg.len > max_gh_arg_len) return false;
+        if (std.mem.startsWith(u8, arg, "-R") or std.mem.startsWith(u8, arg, "--repo") or std.mem.eql(u8, arg, "--")) return false;
+        if (arg.len > 1 and arg[0] == '-' and arg[1] != '-' and shortRun(arg, command.spec).repo) return false;
+        if (std.mem.startsWith(u8, arg, "@") or std.mem.find(u8, arg, "=@") != null) return false;
+        if (std.mem.find(u8, arg, "://") != null or std.ascii.startsWithIgnoreCase(arg, "http:") or std.ascii.startsWithIgnoreCase(arg, "https:")) return false;
+        if (!plainText(arg)) return false;
+    }
+    if (waitsForValue(args[args.len - 1], command.spec)) return false;
+    if (command.needs_pr and ghOperands(args, command.spec) == 0) return false;
+    return true;
+}
+
 fn check(ok: bool) ArgError!void {
     if (!ok) return error.BadArg;
 }
@@ -296,13 +442,17 @@ pub fn validateAction(action: Action) ArgError!void {
             try check(oneOf(p.method, &.{ "GET", "POST", "PUT", "PATCH", "DELETE" }));
             for (p.fields) |f| try check(validFieldKey(f.key));
         },
+        .gh => |g| try check(validRepo(g.repo) and validGhArgs(g.args)),
     }
 }
 
 /// What a pleroma_api call does that another kind's rule governs. merge: it merges a pull
 /// request or a branch, which only pleroma_merge may do. comment, review, release: a write to
-/// those endpoints, which the stricter of the api rule and that kind's rule governs.
-pub const ApiEndpoint = enum { other, merge, comment, review, release };
+/// those endpoints, which the stricter of the api rule and that kind's rule governs. gh: what
+/// gh workflow run, run cancel, run rerun, pr close or pr update-branch does (re-running,
+/// cancelling or dispatching a workflow run, editing a PR or updating its branch), which the
+/// stricter of the api rule and the gh rule governs.
+pub const ApiEndpoint = enum { other, merge, comment, review, release, gh };
 
 /// Judged on the path's segments, any case, with empty and "." ones and a query string or
 /// fragment left out (GitHub or the URL may read a path either way), whatever repo it names:
@@ -324,6 +474,8 @@ pub fn apiEndpoint(method: []const u8, path: []const u8, fields: []const Field) 
     if (seg.len == 1 and std.ascii.eqlIgnoreCase(seg[0], "graphql")) {
         const mutations = [_][]const u8{ "mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "mergeBranch" };
         for (fields) |f| for (mutations) |m| if (std.ascii.findIgnoreCase(f.value, m) != null) return .merge;
+        // updatePullRequest covers updatePullRequestBranch, and a state: CLOSED edit.
+        for (fields) |f| for ([_][]const u8{ "closePullRequest", "updatePullRequest" }) |m| if (std.ascii.findIgnoreCase(f.value, m) != null) return .gh;
         return .other;
     }
     const prefix: usize = if (seg.len > 0 and std.ascii.eqlIgnoreCase(seg[0], "repos")) 3 else if (seg.len > 0 and std.ascii.eqlIgnoreCase(seg[0], "repositories")) 2 else return .other;
@@ -343,6 +495,17 @@ pub fn apiEndpoint(method: []const u8, path: []const u8, fields: []const Field) 
     if ((is(rest, 0, "issues") or is(rest, 0, "pulls")) and (is(rest, 1, "comments") or is(rest, 2, "comments"))) return .comment;
     if (is(rest, 0, "commits") and is(rest, 2, "comments")) return .comment;
     if (is(rest, 0, "comments")) return .comment;
+    // Actions runs re-run or cancelled, jobs re-run, workflows dispatched.
+    if (is(rest, 0, "actions")) {
+        if (is(rest, 1, "runs") and rest.len == 4) for ([_][]const u8{ "rerun", "rerun-failed-jobs", "cancel", "force-cancel" }) |v| if (is(rest, 3, v)) return .gh;
+        if (is(rest, 1, "jobs") and rest.len == 4 and is(rest, 3, "rerun")) return .gh;
+        if (is(rest, 1, "workflows") and rest.len == 4 and is(rest, 3, "dispatches")) return .gh;
+    }
+    // Any edit of a PR (closing it is one), and updating its branch. A PR is an issue too, so
+    // an issue edit that sets the state may close one.
+    if (is(rest, 0, "pulls") and rest.len == 2) return .gh;
+    if (is(rest, 0, "issues") and rest.len == 2) for (fields) |f| if (std.ascii.eqlIgnoreCase(f.key, "state")) return .gh;
+    if (is(rest, 0, "pulls") and is(rest, 2, "update-branch")) return .gh;
     return .other;
 }
 
@@ -458,6 +621,11 @@ pub fn runArgv(arena: Allocator, gh: []const u8, git: []const u8, mirror: ?[]con
             // a file: only those plain literals go with -F, everything else as text with -f.
             for (p.fields) |f| try a.appendSlice(arena, &.{ if (typedLiteral(f.value)) "-F" else "-f", try std.fmt.allocPrint(arena, "{s}={s}", .{ f.key, f.value }) });
         },
+        .gh => |g| {
+            try a.append(arena, gh);
+            try a.appendSlice(arena, g.args);
+            try a.appendSlice(arena, &.{ "-R", g.repo });
+        },
     }
     return a.items;
 }
@@ -536,6 +704,100 @@ fn asPhrase(arena: Allocator, login: ?[]const u8) ![]const u8 {
     return if (login) |l| std.fmt.allocPrint(arena, " as @{s}", .{l}) else "";
 }
 
+/// A gh action's command line as runArgv runs it, gh <args> -R <repo>. An argument that isn't a
+/// plain word is in single quotes (a quote in it as '\''), so the approver sees where each ends.
+/// A pr close's comments are cut to summary_comment_max characters: displayText shows the one
+/// gh posts in full.
+fn ghLine(arena: Allocator, repo: []const u8, args: []const []const u8) ![]const u8 {
+    const shown = try arena.dupe([]const u8, args);
+    if (isPrClose(args)) {
+        var i: usize = 2;
+        while (nextComment(args, &i)) |c| {
+            const word = args[c.arg];
+            shown[c.arg] = try std.mem.concat(arena, u8, &.{ word[0..c.start], try capText(arena, word[c.start..]) });
+        }
+    }
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const w = &aw.writer;
+    try w.writeAll("gh");
+    for (shown) |arg| {
+        try w.writeByte(' ');
+        if (plainWord(arg)) {
+            try w.writeAll(arg);
+            continue;
+        }
+        try w.writeByte('\'');
+        for (arg) |c| if (c == '\'') try w.writeAll("'\\''") else try w.writeByte(c);
+        try w.writeByte('\'');
+    }
+    try w.print(" -R {s}", .{repo});
+    return aw.written();
+}
+
+fn plainWord(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.findScalar(u8, "-_./:=,+@%#", c) == null) return false;
+    return true;
+}
+
+/// Where a comment a pr close posts sits in its arguments: the argument holding its text and
+/// where the text starts in it (the argument's end for an option given no text).
+const CommentAt = struct { arg: usize, start: usize };
+
+/// The next comment from args[i.*] on, reading pr close's options as gh does: --comment <text>,
+/// --comment=<text>, -c <text>, or -c in a run of short options, ending it (-dc <text>) or
+/// followed by its text (-cbye, -dcbye, -c=bye).
+fn nextComment(args: []const []const u8, i: *usize) ?CommentAt {
+    while (i.* < args.len) {
+        const k = i.*;
+        const a = args[k];
+        i.* += 1;
+        if (std.mem.startsWith(u8, a, "--comment=")) return .{ .arg = k, .start = "--comment=".len };
+        const run: ShortRun = if (std.mem.eql(u8, a, "--comment"))
+            .{ .letter = 'c' }
+        else if (a.len > 1 and a[0] == '-' and a[1] != '-')
+            shortRun(a, pr_close_spec)
+        else
+            continue;
+        if (run.letter == null or run.letter.? != 'c') continue;
+        if (run.at) |at| return .{ .arg = k, .start = at };
+        if (k + 1 == args.len) return .{ .arg = k, .start = a.len };
+        i.* += 1;
+        return .{ .arg = k + 1, .start = 0 };
+    }
+    return null;
+}
+
+fn isPrClose(args: []const []const u8) bool {
+    return args.len >= 2 and std.mem.eql(u8, args[0], "pr") and std.mem.eql(u8, args[1], "close");
+}
+
+/// The comment a gh action's pr close posts: the last one given, as gh reads them (see
+/// nextComment). null for no comment, and for any other command.
+pub fn closeComment(args: []const []const u8) ?[]const u8 {
+    if (!isPrClose(args)) return null;
+    var i: usize = 2;
+    var last: ?CommentAt = null;
+    while (nextComment(args, &i)) |c| last = c;
+    const c = last orelse return null;
+    return args[c.arg][c.start..];
+}
+
+/// How many characters of a comment a summary shows.
+const summary_comment_max = 80;
+
+/// text, cut after summary_comment_max characters with "…".
+fn capText(arena: Allocator, text: []const u8) ![]const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (n += 1) {
+        if (n == summary_comment_max) return std.mem.concat(arena, u8, &.{ text[0..i], "…" });
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        i = @min(text.len, i + len);
+    }
+    return text;
+}
+
 /// One line saying what an action does, for a list or a notification.
 pub fn summaryLine(arena: Allocator, action: Action, snap: ?Snapshot, login: ?[]const u8) ![]const u8 {
     const who = try asPhrase(arena, login);
@@ -552,6 +814,8 @@ pub fn summaryLine(arena: Allocator, action: Action, snap: ?Snapshot, login: ?[]
         .tag => |t| std.fmt.allocPrint(arena, "push tag {s} to {s}", .{ t.tag, pushTarget(t.url, t.remote) }),
         // Named by its path: an API call reaches the repo the path names, or anything.
         .api => |p| std.fmt.allocPrint(arena, "gh api {s} {s} on {s} with {d} field{s}{s}", .{ p.method, p.path, apiPathRepo(p.path) orelse "the GitHub API", p.fields.len, plural(p.fields.len), who }),
+        // The command line that runs.
+        .gh => |g| std.fmt.allocPrint(arena, "{s}{s}", .{ try ghLine(arena, g.repo, g.args), who }),
     };
 }
 
@@ -580,6 +844,8 @@ pub fn displayText(arena: Allocator, action: Action, snap: ?Snapshot, login: ?[]
             try w.print("\nTitle: {s}\n\n{s}", .{ r.title, r.notes });
         },
         .api => |p| for (p.fields) |f| try w.print("{s}={s}\n", .{ f.key, f.value }),
+        // A close's comment is posted as written.
+        .gh => |g| if (closeComment(g.args)) |text| try w.print("\n{s}", .{text}),
         else => {},
     }
     return aw.written();

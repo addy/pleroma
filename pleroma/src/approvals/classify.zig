@@ -92,7 +92,7 @@ const eql = std.mem.eql;
 const eqlCi = std.ascii.eqlIgnoreCase;
 const startsWith = std.mem.startsWith;
 
-pub const Shape = enum { merge, comment, review, release, api_write, graphql_file, force_push, protected_push, tag_push, delete_protected, gate_control, push_alone, unreadable };
+pub const Shape = enum { merge, comment, review, release, api_write, graphql_file, gh_action, force_push, protected_push, tag_push, delete_protected, gate_control, push_alone, unreadable };
 
 /// A push only git can place: the hook asks git one question per query and
 /// denies on the answer. The classifier has already denied any protected,
@@ -243,6 +243,10 @@ pub fn denyReason(shape: Shape, tools: bool) []const u8 {
             "Pleroma can't check a GraphQL query read from a file, so inline it with -f query='...'. A query with no mutation runs; a mutation goes through pleroma_api, and a Familiar sends its Archon the exact call with pleroma_send."
         else
             "Pleroma can't check a GraphQL query read from a file, so inline it with -f query='...'. A query with no mutation runs; Pleroma blocks mutations for agents, so tell your Archon, or the user, what to change and why.",
+        .gh_action => if (tools)
+            "This gh command goes through Pleroma: call pleroma_gh with the repo and the exact arguments. A Familiar sends its Archon the exact command with pleroma_send."
+        else
+            "Pleroma blocks this gh command for agents (gh workflow run, run cancel, run rerun, pr close and pr update-branch); the user runs it by hand. Tell your Archon, or the user, the exact command, the repo and why.",
         .force_push => if (tools)
             "This force-push goes through Pleroma: an Archon calls pleroma_push with the cwd, the branch and lease, the full commit id the remote branch must be at. A Familiar sends its Archon the exact push with pleroma_send. A --force-with-lease push to a branch that isn't protected runs as it is."
         else
@@ -548,7 +552,7 @@ const Ctx = struct {
                 continue;
             }
             if (!hasCi(&gh_gated, group)) continue;
-            c.gated = true; // its verb may merge, comment, review, release, sync or log in
+            c.gated = true; // its verb may merge, comment, review, release, sync, log in or run through pleroma_gh
             const verb = args[at[1] orelse continue];
             if (isDyn(verb)) return c.deny(.unreadable);
             // It checks the PR's branch out.
@@ -1013,7 +1017,7 @@ const git_exits = [_][]const u8{ "-v", "--version", "-h", "--help", "--exec-path
 const release_reads = [_][]const u8{ "view", "list", "ls", "download", "verify", "verify-asset" };
 
 /// gh groups with a verb the gate cares about.
-const gh_gated = [_][]const u8{ "pr", "issue", "release", "repo", "auth" };
+const gh_gated = [_][]const u8{ "pr", "issue", "release", "repo", "auth", "workflow", "run" };
 
 /// gh auth subcommands that change gh's account or its git credentials.
 const auth_verbs = [_][]const u8{ "switch", "login", "logout", "refresh", "setup-git" };
@@ -1060,9 +1064,13 @@ fn ghShape(group: []const u8, verb: []const u8, args: []const []const u8) ?Shape
         if (eqlCi(verb, "merge")) return .merge;
         if (eqlCi(verb, "comment") or comments) return .comment;
         if (eqlCi(verb, "review")) return .review;
+        // The user gated these too (option b): they go through pleroma_gh.
+        if (eqlCi(verb, "close") or eqlCi(verb, "update-branch")) return .gh_action;
         return null;
     }
     if (eqlCi(group, "issue")) return if (eqlCi(verb, "comment") or comments) .comment else null;
+    if (eqlCi(group, "workflow")) return if (eqlCi(verb, "run")) .gh_action else null;
+    if (eqlCi(group, "run")) return if (eqlCi(verb, "cancel") or eqlCi(verb, "rerun")) .gh_action else null;
     // It writes a fork's branch (or this repo's) from its upstream.
     if (eqlCi(group, "repo")) return if (eqlCi(verb, "sync")) .api_write else null;
     if (eqlCi(group, "auth")) return if (hasCi(&auth_verbs, verb)) .gate_control else null;

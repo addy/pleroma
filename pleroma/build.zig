@@ -80,6 +80,21 @@ pub fn build(b: *std.Build) void {
     const billing_live_step = b.step("live-billing", "Run the live API billing script (real Claude Code on the user's API key; touches the real Rex)");
     billing_live_step.dependOn(&run_billing_live.step);
 
+    // Task 12a's live script: approvals end to end against a scratch GitHub repo (real gh and git;
+    // serve's pieces in-process, no Rex). It writes to the repo PLEROMA_LIVE_APPROVALS_REPO names
+    // and refuses to run without it. Never part of "test".
+    const approvals_live_module = b.createModule(.{
+        .root_source_file = b.path("src/approvals_live.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    approvals_live_module.addOptions("build_options", test_options);
+    const approvals_live_tests = b.addTest(.{ .root_module = approvals_live_module });
+    const run_approvals_live = b.addRunArtifact(approvals_live_tests);
+    run_approvals_live.has_side_effects = true;
+    const approvals_live_step = b.step("live-approvals", "Run the live approvals script against the scratch GitHub repo PLEROMA_LIVE_APPROVALS_REPO names (writes to it)");
+    approvals_live_step.dependOn(&run_approvals_live.step);
+
     // The live ANU QRNG check: one real request, which costs one request of the
     // user's ANU quota, so the Archon asks the user first. Never part of "test".
     const qrng_live_module = b.createModule(.{

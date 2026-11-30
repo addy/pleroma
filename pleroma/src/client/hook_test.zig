@@ -266,6 +266,7 @@ test "a gated Bash command is denied without a server" {
         .{ "git push --force origin feat/x", .force_push },
         .{ "git push origin main", .protected_push },
         .{ "pleroma approvals off", .gate_control },
+        .{ "gh pr close 12 -d", .gh_action },
         .{ "gh pr $V 1", .unreadable },
         // The hook would judge the push before the checkout runs (final review C1).
         .{ "git checkout main && git push", .push_alone },
@@ -951,6 +952,7 @@ test "with requests off, deny reasons name no Pleroma tool" {
         .{ "gh pr comment 3 -b hi", .comment },
         .{ "git push origin main", .protected_push },
         .{ "git push --force origin feat/x", .force_push },
+        .{ "gh run cancel 4242", .gh_action },
     };
     for (cases) |c| {
         const r = try runHook(arena, "claude", "pre-tool", .{ .data = root, .agent = "sabaoth/fix-auth", .token = "t", .stdin = try bashInput(arena, c[0], root), .args = gated });

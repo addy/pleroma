@@ -263,12 +263,18 @@ test "the GitHub lines follow the approvals switch" {
 test "the GitHub lines name the tools and forbid wrapping a gated command" {
     const archon = approvals_roles.archon_approvals;
     try testing.expect(std.mem.startsWith(u8, archon, "## GitHub actions"));
-    for ([_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_release", "pleroma_tag", "pleroma_push", "pleroma_api", "by mail", "never retry a denied command another way", "--force-with-lease", "with its exact text" }) |s| {
+    for ([_][]const u8{ "pleroma_merge", "pleroma_comment", "pleroma_review", "pleroma_release", "pleroma_tag", "pleroma_push", "pleroma_api", "pleroma_gh", "by mail", "never retry a denied command another way", "--force-with-lease", "with its exact text" }) |s| {
         try testing.expect(std.mem.find(u8, archon, s) != null);
     }
     const familiar = approvals_roles.familiar_approvals;
     try testing.expect(std.mem.find(u8, familiar, "## GitHub actions") != null);
     try testing.expect(std.mem.find(u8, familiar, "pleroma_send") != null);
+    // The five gh commands Pleroma runs are named in every text, the gate-only ones too.
+    for ([_][]const u8{ archon, familiar, approvals_roles.archon_gate_only, approvals_roles.familiar_gate_only }) |text| {
+        for ([_][]const u8{ "workflow run", "run cancel", "run rerun", "pr close", "pr update-branch" }) |s| {
+            try testing.expect(std.mem.find(u8, text, s) != null);
+        }
+    }
     // Work feedback: the gate reads only the command line, so wrapping one is forbidden in both.
     for ([_][]const u8{ archon, familiar }) |text| {
         try testing.expect(std.mem.find(u8, text, "Never put a gated gh or git command in a script, alias or function") != null);

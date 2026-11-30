@@ -157,6 +157,10 @@ test "runArgv per kind" {
 
     try expectArgv(&.{ "gh", "api", "-X", "POST", "repos/acme/widgets/labels", "-f", "name=bug", "-f", "color=ff0000" }, try gh.runArgv(a, "gh", "git", "/m", .{ .api = .{ .repo = "acme/widgets", .method = "POST", .path = "repos/acme/widgets/labels", .fields = &.{ .{ .key = "name", .value = "bug" }, .{ .key = "color", .value = "ff0000" } } } }, null, null));
     try expectArgv(&.{ "gh", "api", "-X", "DELETE", "repos/acme/widgets/git/refs/heads/old" }, try gh.runArgv(a, "gh", "git", "/m", .{ .api = .{ .repo = "acme/widgets", .method = "DELETE", .path = "repos/acme/widgets/git/refs/heads/old" } }, null, null));
+
+    // A gh command runs as asked, with -R naming the repo after it.
+    try expectArgv(&.{ "gh", "pr", "close", "12", "--delete-branch", "-R", "acme/widgets" }, try gh.runArgv(a, "gh", "git", "/m", .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", "--delete-branch" } } }, null, null));
+    try expectArgv(&.{ "gh", "workflow", "run", "ci.yml", "-f", "msg=hello world", "-R", "me/scratch" }, try gh.runArgv(a, "gh", "git", "/m", .{ .gh = .{ .repo = "me/scratch", .args = &.{ "workflow", "run", "ci.yml", "-f", "msg=hello world" } } }, null, null));
 }
 
 test "repoFromRemote" {
@@ -184,6 +188,7 @@ test "actionJson and parseAction round-trip every kind" {
         .{ .release = .{ .repo = "me/scratch", .tag = "v1", .target = "main", .title = "T", .notes = "- a\n- b\n", .draft = true } },
         .{ .tag = .{ .cwd = "/w/repo", .tag = "v1" } },
         .{ .api = .{ .repo = "acme/widgets", .method = "POST", .path = "repos/acme/widgets/labels", .fields = &.{.{ .key = "name", .value = "bug" }} } },
+        .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "run", "rerun", "4242", "--failed" } } },
     };
     for (actions) |act| {
         const json = try gh.actionJson(a, act);
@@ -452,7 +457,7 @@ test "an API call's fields go typed only when they are true, false, null or a pl
     }, try gh.runArgv(a, "gh", "git", "/m", .{ .api = .{ .repo = "acme/widgets", .method = "PATCH", .path = "repos/acme/widgets/issues/1", .fields = &fields } }, null, null));
 }
 
-test "apiEndpoint names the merges, comments, reviews and releases an API call writes" {
+test "apiEndpoint names the merges, comments, reviews, releases and gh commands an API call writes" {
     const no_fields: []const gh.Field = &.{};
     const Case = struct { method: []const u8, path: []const u8, want: gh.ApiEndpoint };
     const cases = [_]Case{
@@ -487,6 +492,21 @@ test "apiEndpoint names the merges, comments, reviews and releases an API call w
         .{ .method = "POST", .path = "repos/acme/widgets/labels", .want = .other },
         .{ .method = "POST", .path = "repos/acme/widgets/pulls/12/requested_reviewers", .want = .other },
         .{ .method = "POST", .path = "repos/acme/widgets/issues/12/labels", .want = .other },
+        // What gh workflow run, run cancel, run rerun, pr close and pr update-branch do.
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/rerun", .want = .gh },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/rerun-failed-jobs", .want = .gh },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/jobs/77/rerun", .want = .gh },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/cancel", .want = .gh },
+        .{ .method = "POST", .path = "Repos/acme/widgets/Actions/Runs/4242/Force-Cancel/", .want = .gh },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/workflows/ci.yml/dispatches", .want = .gh },
+        .{ .method = "POST", .path = "repositories/123/actions/workflows/9/dispatches", .want = .gh },
+        .{ .method = "PATCH", .path = "repos/acme/widgets/pulls/12", .want = .gh },
+        .{ .method = "PATCH", .path = "repositories/123/pulls/12?x=1", .want = .gh },
+        .{ .method = "PUT", .path = "repos/acme/widgets/pulls/12/update-branch", .want = .gh },
+        .{ .method = "GET", .path = "repos/acme/widgets/actions/runs/4242", .want = .other },
+        .{ .method = "GET", .path = "repos/acme/widgets/pulls/12", .want = .other },
+        .{ .method = "POST", .path = "repos/acme/widgets/pulls", .want = .other },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/approve", .want = .other },
     };
     for (cases) |k| {
         const got = gh.apiEndpoint(k.method, k.path, no_fields);
@@ -502,4 +522,320 @@ test "apiEndpoint names the merges, comments, reviews and releases an API call w
     }
     const resolve = [_]gh.Field{.{ .key = "query", .value = "mutation { resolveReviewThread(input: {threadId: \"x\"}) { thread { id } } }" }};
     try testing.expectEqual(gh.ApiEndpoint.other, gh.apiEndpoint("POST", "graphql", &resolve));
+    // Closing a PR or updating its branch is what gh pr close and pr update-branch do.
+    for ([_][]const u8{ "mutation { closePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }", "mutation { updatePullRequestBranch(input: {pullRequestId: \"x\"}) { clientMutationId } }", "mutation { updatePullRequest(input: {pullRequestId: \"x\", state: CLOSED}) { clientMutationId } }" }) |q| {
+        const f = [_]gh.Field{.{ .key = "query", .value = q }};
+        try testing.expectEqual(gh.ApiEndpoint.gh, gh.apiEndpoint("POST", "graphql", &f));
+    }
+    // A PR is an issue too: an issue edit that sets its state may close one.
+    const close_state = [_]gh.Field{.{ .key = "state", .value = "closed" }};
+    try testing.expectEqual(gh.ApiEndpoint.gh, gh.apiEndpoint("PATCH", "repos/acme/widgets/issues/12", &close_state));
+    try testing.expectEqual(gh.ApiEndpoint.gh, gh.apiEndpoint("PATCH", "repositories/123/issues/12", &close_state));
+    const title = [_]gh.Field{.{ .key = "title", .value = "x" }};
+    try testing.expectEqual(gh.ApiEndpoint.other, gh.apiEndpoint("PATCH", "repos/acme/widgets/issues/12", &title));
+    try testing.expectEqual(gh.ApiEndpoint.other, gh.apiEndpoint("GET", "repos/acme/widgets/issues/12", &close_state));
+}
+
+test "a gh action is one of five commands, with nothing that names another repo or reads a file" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const good = [_][]const []const u8{
+        &.{ "workflow", "run", "ci.yml", "--ref", "feat/x", "-f", "level=2" },
+        &.{ "run", "cancel", "4242" },
+        &.{ "run", "rerun", "4242", "--failed" },
+        &.{ "pr", "close", "12", "-d" },
+        &.{ "pr", "close", "feat/x", "--comment", "Superseded by #13." },
+        &.{ "pr", "update-branch", "12", "--rebase" },
+        &.{ "pr", "update-branch", "feat/x" },
+        &.{ "pr", "close", "-d", "feat/x" },
+        &.{ "pr", "close", "12", "--comment", "Ersetzt durch #13 ✓" },
+        // An option may end the list when it takes no value (each command's own), or carries it.
+        &.{ "pr", "close", "12", "--delete-branch" },
+        &.{ "pr", "close", "12", "--comment=bye" },
+        &.{ "pr", "close", "12", "-c", "-d" },
+        &.{ "pr", "close", "12", "-cbye" },
+        &.{ "pr", "close", "12", "-c=bye" },
+        &.{ "run", "rerun", "4242", "--debug" },
+        &.{ "run", "rerun", "-j=77" },
+        &.{ "run", "cancel", "4242", "--force" },
+        &.{ "workflow", "run", "ci.yml", "--json" },
+        // An R inside a value is the value's.
+        &.{ "pr", "close", "12", "-cdR" },
+    };
+    for (good) |args| try gh.validateAction(.{ .gh = .{ .repo = "acme/widgets", .args = args } });
+
+    // At most 32 arguments, each at most 4096 bytes.
+    const many = try a.alloc([]const u8, 32);
+    @memset(many, "x");
+    many[0] = "run";
+    many[1] = "rerun";
+    try gh.validateAction(.{ .gh = .{ .repo = "acme/widgets", .args = many } });
+    const long = try a.alloc(u8, 4096);
+    @memset(long, 'x');
+    try gh.validateAction(.{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", "--comment", long } } });
+    const too_many = try a.alloc([]const u8, 33);
+    @memcpy(too_many[0..32], many);
+    too_many[32] = "x";
+    const too_long = try a.alloc(u8, 4097);
+    @memset(too_long, 'x');
+
+    const bad = [_][]const []const u8{
+        &.{},
+        &.{"pr"},
+        // Only the five commands, written exactly.
+        &.{ "pr", "merge", "12" },
+        &.{ "pr", "edit", "12" },
+        &.{ "run", "list" },
+        &.{ "workflow", "enable", "ci.yml" },
+        &.{ "api", "repos/acme/widgets" },
+        &.{ "PR", "close", "12" },
+        &.{ "pr", "Close", "12" },
+        &.{ "-R", "acme/other", "pr", "close", "12" },
+        // Pleroma names the repo: no -R or --repo, and nothing that reads past it.
+        &.{ "pr", "close", "12", "-R", "acme/other" },
+        &.{ "pr", "close", "12", "-Racme/other" },
+        &.{ "pr", "close", "12", "--repo", "acme/other" },
+        &.{ "pr", "close", "12", "--repo=acme/other" },
+        &.{ "pr", "close", "https://github.com/acme/other/pull/12" },
+        &.{ "pr", "close", "--", "12" },
+        // An option left waiting for its value would take runArgv's -R.
+        &.{ "pr", "close", "12", "--comment" },
+        &.{ "pr", "close", "12", "-c" },
+        &.{ "pr", "close", "12", "-dc" },
+        &.{ "run", "rerun", "--job" },
+        &.{ "run", "rerun", "-j" },
+        &.{ "workflow", "run", "ci.yml", "--ref" },
+        &.{ "workflow", "run", "ci.yml", "-f" },
+        // An option it doesn't know may take one too.
+        &.{ "run", "cancel", "4242", "--forse" },
+        &.{ "run", "rerun", "4242", "-x" },
+        // No second repo in a run of short options.
+        &.{ "pr", "close", "12", "-dR", "acme/other" },
+        &.{ "run", "rerun", "4242", "-dRacme/other" },
+        &.{ "pr", "close", "-dR=acme/other", "12" },
+        // pr close and pr update-branch name the PR: gh refuses them under -R otherwise.
+        &.{ "pr", "close" },
+        &.{ "pr", "close", "-d" },
+        &.{ "pr", "close", "--comment", "bye" },
+        &.{ "pr", "close", "-c", "bye", "--delete-branch" },
+        &.{ "pr", "update-branch" },
+        &.{ "pr", "update-branch", "--rebase" },
+        // A URL, with or without its slashes.
+        &.{ "pr", "close", "HTTPS:github.com/acme/other/pull/12" },
+        &.{ "pr", "close", "http:x" },
+        // No file reads.
+        &.{ "workflow", "run", "ci.yml", "-F", "notes=@notes.md" },
+        &.{ "workflow", "run", "@ci.yml" },
+        &.{ "pr", "close", "12", "--comment", "@notes.md" },
+        // No control characters.
+        &.{ "pr", "close", "12", "--comment", "one\ntwo" },
+        &.{ "pr", "close", "12\x00" },
+        &.{ "pr", "close", "12\t" },
+        &.{ "pr", "close", "12\x7f" },
+        // Nor C1 or bidi controls, nor bytes that aren't UTF-8.
+        &.{ "pr", "close", "12", "--comment", "safe\u{202E}txt.exe" },
+        &.{ "pr", "close", "12", "--comment", "a\u{200F}b" },
+        &.{ "pr", "close", "12", "--comment", "\u{2066}x" },
+        &.{ "pr", "close", "12", "--comment", "a\u{0085}b" },
+        &.{ "pr", "close", "12", "--comment", "a\xffb" },
+        too_many,
+        &.{ "pr", "close", "12", "--comment", too_long },
+    };
+    for (bad) |args| {
+        const act: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = args } };
+        try testing.expectError(error.BadArg, gh.validateAction(act));
+        try testing.expectError(error.BadArg, gh.runArgv(a, "gh", "git", "/m", act, null, null));
+    }
+    try testing.expectError(error.BadArg, gh.validateAction(.{ .gh = .{ .repo = "acme", .args = &.{ "run", "cancel", "4242" } } }));
+    try testing.expectError(error.BadArg, gh.validateAction(.{ .gh = .{ .repo = "-acme/widgets", .args = &.{ "run", "cancel", "4242" } } }));
+}
+
+test "a gh action's summary is the command line that runs" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const close: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", "--delete-branch" } } };
+    try testing.expectEqualStrings("gh pr close 12 --delete-branch -R acme/widgets", try gh.summaryLine(a, close, null, null));
+    try testing.expectEqualStrings("gh pr close 12 --delete-branch -R acme/widgets as @work-login", try gh.summaryLine(a, close, null, "work-login"));
+    try testing.expectEqualStrings("gh pr close 12 --delete-branch -R acme/widgets as @work-login\n", try gh.displayText(a, close, null, "work-login"));
+    // An argument with a space or a quote is quoted, so the approver sees where each ends.
+    const run: gh.Action = .{ .gh = .{ .repo = "me/scratch", .args = &.{ "workflow", "run", "ci.yml", "-f", "msg=hello world", "-f", "who=it's", "-f", "" } } };
+    try testing.expectEqualStrings("gh workflow run ci.yml -f 'msg=hello world' -f 'who=it'\\''s' -f '' -R me/scratch", try gh.summaryLine(a, run, null, null));
+}
+
+test "a pr close's comment is found in any form, and the dialog shows it in full" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const Case = struct { args: []const []const u8, want: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .args = &.{ "pr", "close", "12" }, .want = null },
+        .{ .args = &.{ "pr", "close", "-d", "12" }, .want = null },
+        .{ .args = &.{ "pr", "close", "12", "--delete-branch" }, .want = null },
+        .{ .args = &.{ "pr", "close", "12", "--comment", "Superseded by #13." }, .want = "Superseded by #13." },
+        .{ .args = &.{ "pr", "close", "12", "--comment=bye" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-c", "bye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-cbye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-dc", "bye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-dcbye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-c=bye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "-dc=bye", "12" }, .want = "bye" },
+        .{ .args = &.{ "pr", "close", "12", "-c", "" }, .want = "" },
+        // -c takes the next word, whatever it looks like; gh posts the last one given.
+        .{ .args = &.{ "pr", "close", "-c", "-d", "12" }, .want = "-d" },
+        .{ .args = &.{ "pr", "close", "-c", "one", "--comment", "two", "12" }, .want = "two" },
+        // Only pr close posts one.
+        .{ .args = &.{ "workflow", "run", "ci.yml", "-c", "x" }, .want = null },
+        .{ .args = &.{ "pr", "update-branch", "--comment", "x" }, .want = null },
+    };
+    for (cases) |k| {
+        const got = gh.closeComment(k.args);
+        if (k.want) |w| try testing.expectEqualStrings(w, got orelse return error.TestExpectedComment) else try testing.expect(got == null);
+    }
+    const close: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", "--comment", "Superseded by #13." } } };
+    try testing.expectEqualStrings("gh pr close 12 --comment 'Superseded by #13.' -R acme/widgets\n\nSuperseded by #13.", try gh.displayText(a, close, null, null));
+    // The summary caps a long comment at 80 characters; the dialog keeps all of it.
+    const long_text = try repeat(a, "a", 100);
+    const long: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", "--comment", long_text } } };
+    const capped = try std.mem.concat(a, u8, &.{ "gh pr close 12 --comment '", try repeat(a, "a", 80), "…' -R acme/widgets" });
+    try testing.expectEqualStrings(capped, try gh.summaryLine(a, long, null, null));
+    try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ capped, "\n\n", long_text }), try gh.displayText(a, long, null, null));
+    // In any form, counted in characters, not bytes; 80 fit as they are.
+    const attached: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", try std.mem.concat(a, u8, &.{ "-dc", try repeat(a, "é", 90) }), "12" } } };
+    try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ "gh pr close '-dc", try repeat(a, "é", 80), "…' 12 -R acme/widgets" }), try gh.summaryLine(a, attached, null, null));
+    const b80 = try repeat(a, "b", 80);
+    const fits: gh.Action = .{ .gh = .{ .repo = "acme/widgets", .args = &.{ "pr", "close", "12", try std.mem.concat(a, u8, &.{ "--comment=", b80 }) } } };
+    try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ "gh pr close 12 --comment=", b80, " -R acme/widgets" }), try gh.summaryLine(a, fits, null, null));
+}
+
+fn repeat(a: std.mem.Allocator, s: []const u8, n: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (0..n) |_| try out.appendSlice(a, s);
+    return out.items;
+}
+
+// ---- live fixtures (spike S3): gh pr view output from a real repo with no branch protection or
+// review rules, two Actions jobs (quick, preview), repo and logins renamed --------------------
+
+test "live: a PR read within a second of its creation has no checks and an unknown mergeable" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_created.json");
+    try testing.expect(s.state == .open);
+    try testing.expectEqualStrings("cb0f9ad9f355f84a59749c53e29658fa7806bd12", s.head);
+    try testing.expectEqualStrings("Add widget file", s.title);
+    try testing.expectEqualStrings("main", s.base);
+    try testing.expectEqual(@as(u64, 3), s.additions);
+    try testing.expectEqual(@as(u64, 0), s.deletions);
+    try testing.expectEqual(@as(u32, 0), s.checks_total);
+    try testing.expectEqualStrings("", s.review_decision);
+    try testing.expect(s.mergeable == .unknown);
+    try testing.expectEqualStrings("UNKNOWN", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed, .mergeable }, e.unmet);
+    try testing.expect(!e.ci_failed);
+}
+
+test "live: before its checks are queued a PR is MERGEABLE and CLEAN, and only the check count holds ci back" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_nochecks.json");
+    try testing.expectEqual(@as(u32, 0), s.checks_total);
+    try testing.expect(s.mergeable == .yes);
+    try testing.expectEqualStrings("CLEAN", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed }, e.unmet);
+    try testing.expect(!e.ci_failed);
+}
+
+test "live: queued and in-progress checks are pending, and the merge state is UNSTABLE" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_pending.json");
+    try testing.expectEqual(@as(u32, 2), s.checks_total);
+    try testing.expectEqual(@as(u32, 2), s.checks_pending);
+    try testing.expectEqual(@as(u32, 0), s.checks_failed);
+    try testing.expectEqualStrings("quick", s.checks[0].name);
+    try testing.expectEqualStrings("preview", s.checks[1].name);
+    try testing.expect(s.mergeable == .yes);
+    try testing.expectEqualStrings("UNSTABLE", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed }, e.unmet);
+    try testing.expect(!e.ci_failed);
+}
+
+test "live: a failed preview fails ci unless it is ignored" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_preview_failed.json");
+    try testing.expectEqual(@as(u32, 2), s.checks_total);
+    try testing.expectEqual(@as(u32, 0), s.checks_pending);
+    try testing.expectEqual(@as(u32, 1), s.checks_failed);
+    try testing.expect(s.checks[1].outcome == .failed);
+    try testing.expect(s.mergeable == .yes);
+    try testing.expectEqualStrings("UNSTABLE", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed }, e.unmet);
+    try testing.expect(e.ci_failed);
+    const ignored = try gh.evaluate(a, s, &.{ .ci, .mergeable }, &.{"preview"});
+    try testing.expect(ignored.met);
+    try testing.expect(!ignored.ci_failed);
+}
+
+test "live: all checks passing, with no review rules only reviewed is unmet" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_passing.json");
+    try testing.expectEqualStrings("467c0530d427e53e174e44a69f14b6260d19b483", s.head);
+    try testing.expectEqual(@as(u32, 2), s.checks_total);
+    try testing.expectEqual(@as(u32, 0), s.checks_pending);
+    try testing.expectEqual(@as(u32, 0), s.checks_failed);
+    try testing.expectEqualStrings("", s.review_decision);
+    try testing.expectEqual(@as(u32, 0), s.approvals);
+    try testing.expect(s.mergeable == .yes);
+    try testing.expectEqualStrings("CLEAN", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{.reviewed}, e.unmet);
+    try testing.expect(!e.ci_failed);
+    try testing.expect((try gh.evaluate(a, s, &.{ .ci, .mergeable }, &.{})).met);
+}
+
+test "live: a merged PR reads as merged, with mergeable and merge state UNKNOWN" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_merged.json");
+    try testing.expect(s.state == .merged);
+    try testing.expectEqualStrings("467c0530d427e53e174e44a69f14b6260d19b483", s.head);
+    try testing.expect(s.mergeable == .unknown);
+    try testing.expectEqualStrings("UNKNOWN", s.merge_state);
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{ .reviewed, .mergeable }, e.unmet);
+    // Read a second after the merge, its checks were still running.
+    const r = try fixture(a, "live_merged_checks_running.json");
+    try testing.expect(r.state == .merged);
+    try testing.expectEqualStrings("8b3856f5e9c0c6514ac9a6c9a0652be0102987ec", r.head);
+    try testing.expectEqual(@as(u32, 2), r.checks_pending);
+    try testing.expect(r.mergeable == .unknown);
+    try testing.expectEqualStrings("UNKNOWN", r.merge_state);
+}
+
+test "live: a closed PR keeps MERGEABLE and CLEAN; only its state says it is closed" {
+    var arena_s = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_s.deinit();
+    const a = arena_s.allocator();
+    const s = try fixture(a, "live_closed.json");
+    try testing.expect(s.state == .closed);
+    try testing.expectEqualStrings("79c626e3601bc90c189dc6bff7d0bca4f21a32f2", s.head);
+    try testing.expect(s.mergeable == .yes);
+    try testing.expectEqualStrings("CLEAN", s.merge_state);
+    // evaluate doesn't look at the state: the runner handles a closed PR before it judges one.
+    const e = try gh.evaluate(a, s, &all, &.{});
+    try testing.expectEqualSlices(model.Condition, &.{.reviewed}, e.unmet);
 }

@@ -377,7 +377,7 @@ pub const ApprovalRunner = struct {
             return .{ .to = .failed, .detail = fmtOr(a, "the action can't be run: {t}", .{err}, "the action can't be run") };
         const res = self.call(a, pin, argv, action_timeout_ms) catch |err| return outcomeOf(a, "gh", err);
         if (res.code != 0) return .{ .to = .failed, .detail = failText(a, res) };
-        return .{ .to = .done, .detail = urlIn(a, res.stdout) };
+        return .{ .to = .done, .detail = urlIn(a, res.stdout) orelse pageOf(a, action) };
     }
 
     /// A push or a tag, from Pleroma's bare mirror, never from the agent's repo, whose config
@@ -578,7 +578,7 @@ pub const ApprovalRunner = struct {
         var refused = false;
         var timed_out = false;
         if (self.call(a, pin, argv, action_timeout_ms)) |res| {
-            if (res.code == 0) return self.afterMerge(a, req, pin, m);
+            if (res.code == 0) return self.afterMerge(a, req, pin, m, saysAlreadyMerged(res.stderr));
             why = failText(a, res);
             refused = saysRefused(res.stderr);
         } else |err| {
@@ -604,17 +604,21 @@ pub const ApprovalRunner = struct {
     }
 
     /// Where a merge gh ran without an error goes, by a fresh snapshot (see merge). done's
-    /// detail is the head merged: the snapshot has no merge commit.
-    fn afterMerge(self: *ApprovalRunner, a: Allocator, req: Req, pin: Pin, m: MergeAction) Move {
+    /// detail is the head merged: the snapshot has no merge commit. gh also exits 0 for a PR
+    /// that was already merged (spike S4), so this call didn't merge it: unconfirmed, from gh's
+    /// stderr. That one is done with mergedUnconfirmed's detail, and an open or unreadable PR
+    /// waits, so the poller's next snapshot decides it the same way.
+    fn afterMerge(self: *ApprovalRunner, a: Allocator, req: Req, pin: Pin, m: MergeAction, unconfirmed: bool) Move {
         return switch (self.snapshot(a, pin, req.repo, m.pr)) {
             .ok => |s| switch (s.state) {
-                .merged => .{ .to = .done, .detail = s.head },
-                .open => .{ .to = .queued },
+                .merged => .{ .to = .done, .detail = if (unconfirmed) mergedUnconfirmed(a, req.head, s.head) else s.head },
+                .open => if (unconfirmed) .{ .to = .waiting } else .{ .to = .queued },
                 .closed => .{ .to = .failed, .detail = "GitHub closed the PR without merging" },
             },
             .failed => |why| blk: {
-                self.logger.write(.warn, "approvals: can't check {s}#{d} after gh merged it (request {d}), so it is followed as queued: {s}", .{ req.repo, m.pr, req.seq, why });
-                break :blk .{ .to = .queued };
+                const as: []const u8 = if (unconfirmed) "waiting (gh says it was already merged)" else "queued";
+                self.logger.write(.warn, "approvals: can't check {s}#{d} after gh merged it (request {d}), so it is followed as {s}: {s}", .{ req.repo, m.pr, req.seq, as, why });
+                break :blk if (unconfirmed) .{ .to = .waiting } else .{ .to = .queued };
             },
         };
     }
@@ -642,8 +646,10 @@ pub const ApprovalRunner = struct {
         return self.phase.load(.acquire) == .open;
     }
 
-    /// One pending, waiting or queued merge. Merged: done; closed: cancelled (a pending one's ask
-    /// closes; it is otherwise left to the user). A new head or base: a queued merge waits again
+    /// One pending, waiting or queued merge. Merged: done (a pending one as merged on GitHub
+    /// while the user was asked, a waiting one as a merge Pleroma didn't confirm it ran); closed:
+    /// cancelled (a pending one's ask closes; it is otherwise left to
+    /// the user). A new head or base: a queued merge waits again
     /// (a push takes a PR out of the queue) and a waiting one goes back to the user with what
     /// changed (the new commits, the old and new base). A queued merge otherwise stays. A waiting
     /// one whose conditions don't hold reports a failed CI run once per head; once they hold it
@@ -663,10 +669,16 @@ pub const ApprovalRunner = struct {
             .failed => |why| return self.logger.write(.warn, "approvals: can't check {s}#{d} (request {d}): {s}", .{ req.repo, m.pr, req.seq, why }),
         };
         switch (snap.state) {
-            .merged => return self.report(a, req.seq, .{ .to = .done, .detail = if (req.status == .pending)
-                fmtOr(a, "merged on GitHub, not by Pleroma, while the user was asked (head {s})", .{short(snap.head)}, "merged on GitHub, not by Pleroma, while the user was asked")
-            else
-                snap.head }),
+            // Pleroma merges only from running. A waiting merge found merged was merged by
+            // someone else, or by a merge of Pleroma's whose gh call timed out, or that was left
+            // running at a crash; the same login may have done either, so the detail says only
+            // that Pleroma didn't confirm it. A queued one is GitHub's merge queue finishing
+            // Pleroma's.
+            .merged => return self.report(a, req.seq, .{ .to = .done, .detail = switch (req.status) {
+                .pending => fmtOr(a, "merged on GitHub, not by Pleroma, while the user was asked (head {s})", .{short(snap.head)}, "merged on GitHub, not by Pleroma, while the user was asked"),
+                .waiting => mergedUnconfirmed(a, req.head, snap.head),
+                else => snap.head,
+            } }),
             .closed => return self.report(a, req.seq, .{ .to = .cancelled, .detail = "the pull request was closed" }),
             .open => {},
         }
@@ -1006,6 +1018,32 @@ fn urlIn(a: Allocator, out: []const u8) ?[]const u8 {
         if (std.mem.startsWith(u8, t, "https://") or std.mem.startsWith(u8, t, "http://")) return t;
     }
     return null;
+}
+
+/// Whether gh's stderr says the PR was merged before gh tried: gh pr merge exits 0 then, with
+/// "! Pull request <repo>#<n> was already merged" (spike S4), whatever head it was asked to match.
+fn saysAlreadyMerged(stderr: []const u8) bool {
+    return std.ascii.findIgnoreCase(stderr, "was already merged") != null;
+}
+
+/// A done merge's detail when GitHub shows the PR merged but Pleroma has no merge of its own to
+/// show for it: someone else's, or Pleroma's own whose gh call timed out or was cut by a crash.
+/// What it was merged at, and the approved head when that differs.
+fn mergedUnconfirmed(a: Allocator, approved: ?[]const u8, merged: []const u8) []const u8 {
+    const fallback = "merged on GitHub (Pleroma didn't confirm it ran this merge)";
+    if (approved) |h| if (!std.ascii.eqlIgnoreCase(h, merged))
+        return fmtOr(a, "merged on GitHub (Pleroma didn't confirm it ran this merge) at head {s}, not the approved {s}", .{ short(merged), short(h) }, fallback);
+    return fmtOr(a, "merged on GitHub (Pleroma didn't confirm it ran this merge) at head {s}", .{short(merged)}, fallback);
+}
+
+/// The page a done action is on when gh printed none: a review's PR (gh pr review prints nothing
+/// without a TTY, spike S5). null for any other action. github.com only: approvals supports no
+/// other host (repoFromRemote accepts only github.com remotes), so no GHES URL is made here.
+fn pageOf(a: Allocator, action: gh.Action) ?[]const u8 {
+    return switch (action) {
+        .review => |r| fmtOr(a, "https://github.com/{s}/pull/{d}", .{ r.repo, r.pr }, "https://github.com/"),
+        else => null,
+    };
 }
 
 /// Whether gh's stderr says GitHub refused the merge (stdout may echo a title).

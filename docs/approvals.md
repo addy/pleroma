@@ -1,6 +1,6 @@
 # Approvals (Optional Module)
 
-Approvals puts the user between an Archon and GitHub actions that are hard to take back. While it is on, an Archon (or a Familiar, through its Archon) asks Pleroma to merge, push, release, tag, comment, review, or make another GitHub write call; the user approves or denies in the Pleroma pane or the CLI, and Pleroma runs the approved action itself with `gh` and `git`. Opening a PR and pushing a feature branch stay free.
+Approvals puts the user between an Archon and GitHub actions that are hard to take back. While it is on, an Archon (or a Familiar, through its Archon) asks Pleroma to merge, push, release, tag, comment, review, make another GitHub write call, or run one of five gh commands (`gh workflow run`, `gh run cancel`, `gh run rerun`, `gh pr close`, `gh pr update-branch`); the user approves or denies in the Pleroma pane or the CLI, and Pleroma runs the approved action itself with `gh` and `git`. Opening a PR and pushing a feature branch stay free.
 
 ## Enabling & CLI Commands
 
@@ -30,6 +30,7 @@ Rules live under the `approvals` key of `<data>/config.json`. Each `repos` key i
         "release": "approve",
         "comment": "approve",
         "api": "approve",
+        "gh": "approve",
         "conditions": ["ci", "reviewed"],
         "protected": ["main", "release/*"],
         "ignore_checks": ["preview-*"],
@@ -45,7 +46,7 @@ Rules live under the `approvals` key of `<data>/config.json`. Each `repos` key i
 }
 ```
 
-- **Action kinds (`merge`, `push`, `release`, `comment`, `api`):** `"free"` or `"approve"`. Omitted kinds default to `free`, and unmatched repos are all `free`. `release` covers tags; `comment` covers review submissions.
+- **Action kinds (`merge`, `push`, `release`, `comment`, `api`, `gh`):** `"free"` or `"approve"`. Omitted kinds default to `free`, and unmatched repos are all `free`. `release` covers tags; `comment` covers review submissions; `gh` covers the five gh commands an Archon asks for with `pleroma_gh` (the repo, and the arguments after `gh` without `-R`), which Pleroma runs as `gh <args> -R <repo>`. A `pr close` with a comment takes the stricter of `gh` and `comment`; a `pleroma_api` call that comments, reviews, releases or does what the gh commands do takes the stricter of `api` and that kind's rule.
 - **`conditions`:** What an approved merge waits for (`ci`, `reviewed`, `mergeable`). Can be overridden per approval.
 - **`protected`:** Branch patterns that require approval to push to. `main`, `master`, and the repo's default branch are always protected.
 - **`ignore_checks`:** Check names (exact or with `*`) excluded from the `ci` condition.

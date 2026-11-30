@@ -1,0 +1,34 @@
+{
+  "additions": 3,
+  "baseRefName": "main",
+  "deletions": 0,
+  "headRefOid": "cb0f9ad9f355f84a59749c53e29658fa7806bd12",
+  "latestReviews": [],
+  "mergeStateStatus": "UNSTABLE",
+  "mergeable": "MERGEABLE",
+  "reviewDecision": "",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-30T22:00:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46522466724/job/142214630797",
+      "name": "quick",
+      "startedAt": "2026-11-30T21:59:40Z",
+      "status": "COMPLETED",
+      "workflowName": "check"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-30T21:59:46Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46522466724/job/142214631322",
+      "name": "preview",
+      "startedAt": "2026-11-30T21:59:40Z",
+      "status": "COMPLETED",
+      "workflowName": "check"
+    }
+  ],
+  "title": "Add widget file"
+}

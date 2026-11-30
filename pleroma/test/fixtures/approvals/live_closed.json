@@ -1,0 +1,34 @@
+{
+  "additions": 2,
+  "baseRefName": "main",
+  "deletions": 0,
+  "headRefOid": "79c626e3601bc90c189dc6bff7d0bca4f21a32f2",
+  "latestReviews": [],
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "reviewDecision": "",
+  "state": "CLOSED",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-30T22:01:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46522745388/job/142215581858",
+      "name": "quick",
+      "startedAt": "2026-11-30T22:01:11Z",
+      "status": "COMPLETED",
+      "workflowName": "check"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-30T22:01:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46522745388/job/142215582389",
+      "name": "preview",
+      "startedAt": "2026-11-30T22:01:11Z",
+      "status": "COMPLETED",
+      "workflowName": "check"
+    }
+  ],
+  "title": "S5 bytes"
+}

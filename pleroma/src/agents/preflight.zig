@@ -72,6 +72,7 @@ const approvals_no_git_msg = "Approvals needs git and gh, and serve has no git: 
 const ungated_msg = "Approvals is on and {s} can't be gated.";
 const bad_action_msg = "action: a repo, branch, tag, remote, sha, method, path or field name isn't valid.";
 const api_merge_msg = "action: that API call merges; ask with pleroma_merge, which pins the head the user approves.";
+const bad_gh_msg = "action: pleroma_gh runs gh workflow run, run cancel, run rerun, pr close <pr> or pr update-branch <pr>, with at most 32 arguments: no -R, --repo, -- or URL, no @file, no control or bidi character, and no option left waiting for its value at the end.";
 /// The commits a push's dialog names one by one.
 const max_listed = 20;
 
@@ -224,8 +225,9 @@ pub const Preflight = struct {
     /// the repo's pinned account, through its token, never as gh's active account. An API call
     /// outside repos/ is the GitHub API's: no repo's rule or account applies, and gh's own login
     /// acts. An API call that merges is refused (only pleroma_merge pins the approved head), and
-    /// one that writes a comment, a review or a release takes the stricter of the api rule and
-    /// that kind's. A bad action is refused before anything runs; a gh or git failure goes in
+    /// one that writes a comment, a review or a release, or does what a gh action does, takes
+    /// the stricter of the api rule and that kind's; a gh action's pr close that comments takes
+    /// the stricter of the gh and comment rules. A bad action is refused before anything runs; a gh or git failure goes in
     /// refused, with the first line of its stderr, for core to give. A caller that isn't an
     /// Archon is left to core's refusal, and nothing runs. gh and git run through git's runner,
     /// outside any hub.query.
@@ -280,7 +282,7 @@ pub const Preflight = struct {
             .release => |*r| r.target_ref = null,
             else => {},
         }
-        gh.validateAction(action) catch return bad(.bad_input, bad_action_msg);
+        gh.validateAction(action) catch return bad(.bad_input, if (action == .gh) bad_gh_msg else bad_action_msg);
         switch (action) {
             // git -C runs from serve's folder: a relative one would mean another repo.
             .push => |p| if (!std.fs.path.isAbsolute(p.cwd)) return bad(.bad_input, "action: cwd must be an absolute path."),
@@ -300,6 +302,7 @@ pub const Preflight = struct {
             .release => |r| r.repo,
             // Not one repo's: no repo's rule or account applies.
             .api => |p| if (any_repo) "the GitHub API" else p.repo,
+            .gh => |g| g.repo,
             inline .push, .tag => |p| blk: {
                 const found = (try remoteRepo(arena, git, p.cwd, p.remote, &why)) orelse return refusedWith(arena, req, why);
                 push_url = found.url;
@@ -378,12 +381,17 @@ pub const Preflight = struct {
         };
         req.kind = kind;
         req.repo = repo;
-        const rule_kind = approvals.kindOf(kind);
-        req.rule = if (any_repo) .approve else if (rule_kind != .api) ruleOf(rules, rule_kind) else switch (endpoint) {
-            .comment => stricter(rules.api, ruleOf(rules, approvals.kindOf(.comment))),
-            .review => stricter(rules.api, ruleOf(rules, approvals.kindOf(.review))),
-            .release => stricter(rules.api, ruleOf(rules, approvals.kindOf(.release))),
-            .other, .merge => rules.api,
+        req.rule = if (any_repo) .approve else switch (action) {
+            .api => switch (endpoint) {
+                .comment => stricter(rules.api, ruleOf(rules, approvals.kindOf(.comment))),
+                .review => stricter(rules.api, ruleOf(rules, approvals.kindOf(.review))),
+                .release => stricter(rules.api, ruleOf(rules, approvals.kindOf(.release))),
+                .gh => stricter(rules.api, ruleOf(rules, approvals.kindOf(.gh))),
+                .other, .merge => rules.api,
+            },
+            // A close that comments posts the comment too.
+            .gh => |g| if (gh.closeComment(g.args) != null) stricter(rules.gh, ruleOf(rules, approvals.kindOf(.comment))) else rules.gh,
+            else => ruleOf(rules, approvals.kindOf(kind)),
         };
         req.login = login;
         req.head = head;
@@ -736,6 +744,7 @@ fn ruleOf(rules: approvals.Resolved, kind: approvals.Kind) model.ApprovalRule {
         .release => rules.release,
         .comment => rules.comment,
         .api => rules.api,
+        .gh => rules.gh,
     };
 }
 

@@ -20,7 +20,7 @@ pub const file_name = "config.json";
 const max_bytes = 1 << 20;
 
 /// The kinds a rule sets, fewer than the kinds of request: see kindOf.
-pub const Kind = enum { merge, push, release, comment, api };
+pub const Kind = enum { merge, push, release, comment, api, gh };
 
 /// One `repos` entry: a pattern and the fields it sets. A null field is left to
 /// less specific patterns.
@@ -31,6 +31,7 @@ pub const RepoRule = struct {
     release: ?model.ApprovalRule = null,
     comment: ?model.ApprovalRule = null,
     api: ?model.ApprovalRule = null,
+    gh: ?model.ApprovalRule = null,
     conditions: ?[]const model.Condition = null,
     protected: ?[]const []const u8 = null,
     /// Check names (exact or '*' globs, any case) that conditions leave out of the ci count.
@@ -62,6 +63,7 @@ pub const Resolved = struct {
     release: model.ApprovalRule,
     comment: model.ApprovalRule,
     api: model.ApprovalRule,
+    gh: model.ApprovalRule,
     conditions: []const model.Condition,
     protected: []const []const u8,
     ignore_checks: []const []const u8,
@@ -136,7 +138,7 @@ fn invalid(why: []const u8) ParseError {
 }
 
 const approvals_keys = [_][]const u8{ "repos", "deny_tools", "poll_s", "allow_ungated_harnesses", "requests" };
-const rule_keys = [_][]const u8{ "merge", "push", "release", "comment", "api", "conditions", "protected", "ignore_checks", "account" };
+const rule_keys = [_][]const u8{ "merge", "push", "release", "comment", "api", "gh", "conditions", "protected", "ignore_checks", "account" };
 
 fn known(keys: []const []const u8, key: []const u8) bool {
     for (keys) |k| if (std.mem.eql(u8, k, key)) return true;
@@ -196,6 +198,7 @@ fn parseRule(arena: Allocator, raw_pattern: []const u8, obj: std.json.ObjectMap,
     r.release = try ruleOf(obj, "release");
     r.comment = try ruleOf(obj, "comment");
     r.api = try ruleOf(obj, "api");
+    r.gh = try ruleOf(obj, "gh");
     if (obj.get("conditions")) |v| {
         if (v != .array) return invalid("conditions isn't a list");
         const out = try arena.alloc(model.Condition, v.array.items.len);
@@ -226,6 +229,7 @@ fn parseRule(arena: Allocator, raw_pattern: []const u8, obj: std.json.ObjectMap,
         r.release = .approve;
         r.comment = .approve;
         r.api = .approve;
+        r.gh = .approve;
     }
     return r;
 }
@@ -298,6 +302,7 @@ pub fn resolve(arena: Allocator, cfg: Config, repo: []const u8) !Resolved {
         .release = .approve,
         .comment = .approve,
         .api = .approve,
+        .gh = .approve,
         .conditions = &all_conditions,
         .protected = &.{},
         .ignore_checks = &.{},
@@ -317,6 +322,7 @@ pub fn resolve(arena: Allocator, cfg: Config, repo: []const u8) !Resolved {
         .release = .free,
         .comment = .free,
         .api = .free,
+        .gh = .free,
         .conditions = &.{},
         .protected = &.{},
         .ignore_checks = &.{},
@@ -328,6 +334,7 @@ pub fn resolve(arena: Allocator, cfg: Config, repo: []const u8) !Resolved {
         if (r.release) |v| out.release = v;
         if (r.comment) |v| out.comment = v;
         if (r.api) |v| out.api = v;
+        if (r.gh) |v| out.gh = v;
         if (r.conditions) |v| out.conditions = v;
         if (r.protected) |v| out.protected = v;
         if (r.ignore_checks) |v| out.ignore_checks = v;
@@ -390,5 +397,6 @@ pub fn kindOf(k: model.ApprovalKind) Kind {
         .push => .push,
         .merge => .merge,
         .api => .api,
+        .gh => .gh,
     };
 }

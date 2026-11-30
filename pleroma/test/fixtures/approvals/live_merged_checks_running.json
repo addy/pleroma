@@ -1,0 +1,34 @@
+{
+  "additions": 2,
+  "baseRefName": "main",
+  "deletions": 0,
+  "headRefOid": "8b3856f5e9c0c6514ac9a6c9a0652be0102987ec",
+  "latestReviews": [],
+  "mergeStateStatus": "UNKNOWN",
+  "mergeable": "UNKNOWN",
+  "reviewDecision": "",
+  "state": "MERGED",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46523337055/job/142217694342",
+      "name": "quick",
+      "startedAt": "2026-11-30T22:04:38Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "check"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/acme/widgets/actions/runs/46523337055/job/142217694993",
+      "name": "preview",
+      "startedAt": "2026-11-30T22:04:38Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "check"
+    }
+  ],
+  "title": "S4 merge pin"
+}

@@ -279,14 +279,17 @@ test "no gate, no change" {
 
 test "static_deny is the plan's list" {
     const want = [_][]const u8{
-        "Bash(gh pr merge *)",       "Bash(gh pr comment *)",   "Bash(gh pr review *)",      "Bash(gh issue comment *)",
-        "Bash(gh release create *)", "Bash(gh release edit *)", "Bash(gh release delete *)", "Bash(gh release upload *)",
-        "Bash(git push --force *)",  "Bash(git push -f *)",     "Bash(git push --mirror *)", "Bash(pleroma approvals *)",
-        "Bash(pleroma approve *)",   "Bash(pleroma deny *)",    "Bash(pleroma revoke *)",    "Bash(pleroma answer *)",
+        "Bash(gh pr merge *)",         "Bash(gh pr comment *)",    "Bash(gh pr review *)",      "Bash(gh issue comment *)",
+        "Bash(gh release create *)",   "Bash(gh release edit *)",  "Bash(gh release delete *)", "Bash(gh release upload *)",
+        // The user's option b: five more gh commands go through pleroma_gh.
+        "Bash(gh workflow run *)",     "Bash(gh run cancel *)",    "Bash(gh run rerun *)",      "Bash(gh pr close *)",
+        "Bash(gh pr update-branch *)", "Bash(git push --force *)", "Bash(git push -f *)",       "Bash(git push --mirror *)",
+        "Bash(pleroma approvals *)",   "Bash(pleroma approve *)",  "Bash(pleroma deny *)",      "Bash(pleroma revoke *)",
+        "Bash(pleroma answer *)",
         // Controller ruling: while approvals is on, agents get Bash only.
-        "PowerShell",
+             "PowerShell",
         // Final review I3: these run shell commands the Bash hook never sees.
-                       "Monitor",                 "REPL",
+                      "Monitor",                   "REPL",
     };
     try testing.expectEqual(want.len, configs.static_deny.len);
     for (want, 0..) |w, i| try testing.expectEqualStrings(w, configs.static_deny[i]);

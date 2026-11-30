@@ -107,7 +107,7 @@ test "marker on, unparseable config fails closed" {
     try testing.expect(cfg.fail_closed);
     try testing.expect(cfg.problem != null);
     const r = try config.resolve(a, cfg, "me/x");
-    inline for (.{ r.merge, r.push, r.release, r.comment, r.api }) |rule| try testing.expectEqual(model.ApprovalRule.approve, rule);
+    inline for (.{ r.merge, r.push, r.release, r.comment, r.api, r.gh }) |rule| try testing.expectEqual(model.ApprovalRule.approve, rule);
     try testing.expectEqualSlices(model.Condition, &.{ .ci, .reviewed, .mergeable }, r.conditions);
 }
 
@@ -157,7 +157,7 @@ test "unlisted repos are free" {
     try tmp.put("config.json", rules_json);
     const cfg = config.load(a, io, tmp.root);
     const r = try config.resolve(a, cfg, "me/x");
-    inline for (.{ r.merge, r.push, r.release, r.comment, r.api }) |rule| try testing.expectEqual(model.ApprovalRule.free, rule);
+    inline for (.{ r.merge, r.push, r.release, r.comment, r.api, r.gh }) |rule| try testing.expectEqual(model.ApprovalRule.free, rule);
     try testing.expectEqual(@as(usize, 0), r.conditions.len);
     try testing.expectEqual(@as(usize, 0), r.protected.len);
     try testing.expect(r.account == null);
@@ -222,6 +222,32 @@ test "kindOf folds request kinds into rule kinds" {
     try testing.expectEqual(config.Kind.push, config.kindOf(.push));
     try testing.expectEqual(config.Kind.merge, config.kindOf(.merge));
     try testing.expectEqual(config.Kind.api, config.kindOf(.api));
+    try testing.expectEqual(config.Kind.gh, config.kindOf(.gh));
+}
+
+test "the gh kind is a rule like the others" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = try Tmp.init();
+    defer tmp.deinit();
+    const cfg = try loadJson(a, &tmp, "{\"approvals\":{\"repos\":{\"acme/*\":{\"gh\":\"approve\",\"merge\":\"approve\"},\"acme/sandbox\":{\"gh\":\"free\"}}}}");
+    try testing.expect(!cfg.fail_closed);
+    // A known key: no warning, and the pattern's other kinds keep their rules.
+    try testing.expectEqual(@as(usize, 0), cfg.warnings.len);
+    const w = try config.resolve(a, cfg, "acme/widgets");
+    try testing.expectEqual(model.ApprovalRule.approve, w.gh);
+    try testing.expectEqual(model.ApprovalRule.free, w.comment);
+    // The more specific pattern overrides it, and leaves the merge rule it doesn't set.
+    const sb = try config.resolve(a, cfg, "acme/sandbox");
+    try testing.expectEqual(model.ApprovalRule.free, sb.gh);
+    try testing.expectEqual(model.ApprovalRule.approve, sb.merge);
+    try testing.expectEqual(model.ApprovalRule.free, (try config.resolve(a, cfg, "me/scratch")).gh);
+    // A bad value fails closed, as for any kind.
+    try tmp.put("config.json", "{\"approvals\":{\"repos\":{\"acme/*\":{\"gh\":\"yes\"}}}}");
+    const bad = config.load(a, io, tmp.root);
+    try testing.expect(bad.fail_closed);
+    try testing.expectEqual(model.ApprovalRule.approve, (try config.resolve(a, bad, "me/scratch")).gh);
 }
 
 test "setSwitch writes and removes the marker" {
@@ -314,7 +340,7 @@ test "an unknown key in a repo rule makes that pattern approve everything and wa
     const cfg = try loadJson(a, &tmp, "{\"approvals\":{\"repos\":{\"acme/*\":{\"merg\":\"approve\",\"comment\":\"free\"},\"me/ok\":{\"push\":\"approve\"}}}}");
     try testing.expect(!cfg.fail_closed);
     const r = try config.resolve(a, cfg, "acme/widgets");
-    inline for (.{ r.merge, r.push, r.release, r.comment, r.api }) |rule| try testing.expectEqual(model.ApprovalRule.approve, rule);
+    inline for (.{ r.merge, r.push, r.release, r.comment, r.api, r.gh }) |rule| try testing.expectEqual(model.ApprovalRule.approve, rule);
     try testing.expect(hasWarning(cfg, "merg"));
     try testing.expect(hasWarning(cfg, "acme/*"));
     // Another pattern is untouched.

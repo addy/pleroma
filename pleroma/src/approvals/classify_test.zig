@@ -618,8 +618,9 @@ test "comments, syncs, accounts and pushes through other gh and git commands" {
         d("gh issue close 3 --comment done -r completed", .comment),
         d("gh pr reopen 1 --comment back", .comment),
         d("gh issue reopen 3 -c back", .comment),
-        ok("gh pr close 1"),
-        ok("gh pr close 1 -d"),
+        // Closing a PR without a comment goes through pleroma_gh; closing an issue is free.
+        d("gh pr close 1", .gh_action),
+        d("gh pr close 1 -d", .gh_action),
         ok("gh issue close 3 -r completed"),
         ok("gh issue close 3 -rcompleted"),
         // gh repo sync writes a fork's branch through the API.
@@ -667,6 +668,55 @@ test "comments, syncs, accounts and pushes through other gh and git commands" {
         ok("cat ui/tsconfig.json"),
         ok("cat .claude/settings.json"),
         ok("cat pleroma/src/config.zig"),
+    });
+}
+
+test "gh workflow run, run cancel and rerun, pr close and update-branch go through Pleroma" {
+    try expectRows(&.{
+        d("gh workflow run ci.yml", .gh_action),
+        d("gh workflow run ci.yml --ref feat/x -f level=2", .gh_action),
+        d("gh -R acme/widgets workflow run ci.yml", .gh_action),
+        d("gh workflow run ci.yml -R acme/widgets", .gh_action),
+        d("gh run cancel 4242", .gh_action),
+        d("gh --repo acme/widgets run cancel 4242", .gh_action),
+        d("gh run cancel 4242 --repo=acme/widgets", .gh_action),
+        d("gh run rerun 4242 --failed", .gh_action),
+        d("gh -R acme/widgets run rerun 4242 --debug", .gh_action),
+        d("gh run rerun --job 77 -R acme/widgets", .gh_action),
+        // A value option between the group and the verb.
+        d("gh run -j 77 rerun", .gh_action),
+        d("gh workflow -r main run ci.yml", .gh_action),
+        d("gh pr close 12", .gh_action),
+        d("gh pr close 12 -d", .gh_action),
+        d("gh pr close 12 --delete-branch -R acme/widgets", .gh_action),
+        d("gh -R acme/widgets pr close 12", .gh_action),
+        d("gh pr update-branch 12", .gh_action),
+        d("gh pr update-branch 12 --rebase -R acme/widgets", .gh_action),
+        d("gh -R acme/widgets pr update-branch", .gh_action),
+        // However the command is dressed.
+        d("bash -c 'gh run cancel 4242'", .gh_action),
+        d("cd x && gh pr close 12", .gh_action),
+        d("\"$G\" run rerun 4242", .gh_action),
+        // A comment on close is still a comment.
+        d("gh pr close 12 --comment bye", .comment),
+        // A verb only known when it runs may be one of them.
+        d("gh run $V 4242", .unreadable),
+        d("gh workflow $V ci.yml", .unreadable),
+        // A program only known when it runs is tried as gh, so a verb only known then is too.
+        d("\"$DOCKER\" run \"$IMG\"", .unreadable),
+        // The rest of these groups stays free.
+        ok("gh pr create --fill"),
+        ok("gh pr ready 12"),
+        ok("gh pr edit 12 --add-label bug"),
+        ok("gh run list"),
+        ok("gh run view 4242 --log"),
+        ok("gh run watch 4242"),
+        ok("gh workflow list"),
+        ok("gh workflow view ci.yml"),
+        ok("gh -R acme/widgets run list"),
+        ok("\"$BUN\" run test"),
+        ok("npm run build"),
+        ok("docker run --rm img"),
     });
 }
 
@@ -804,6 +854,7 @@ test "every shape has deny copy for both cuts" {
         .{ .protected_push, "pleroma_push" },
         .{ .tag_push, "pleroma_tag" },
         .{ .delete_protected, "pleroma_api" },
+        .{ .gh_action, "pleroma_gh" },
     };
     for (tools) |t| {
         const with = classify.denyReason(t[0], true);

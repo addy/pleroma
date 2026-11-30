@@ -49,7 +49,7 @@ pub const OracleMode = enum { cast, lot, seed };
 pub const AskKind = enum { question, prompt, alert, approval };
 /// Approvals (spec 2026-11-30): what a request does, whether its repo's rule needs the user,
 /// a merge's conditions, and where a request stands.
-pub const ApprovalKind = enum { merge, comment, review, push, release, tag, api };
+pub const ApprovalKind = enum { merge, comment, review, push, release, tag, api, gh };
 pub const ApprovalRule = enum { free, approve };
 pub const Condition = enum { ci, reviewed, mergeable };
 pub const ApprovalStatus = enum { pending, waiting, queued, running, done, failed, denied, withdrawn, cancelled, unknown };

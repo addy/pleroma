@@ -1550,6 +1550,121 @@ test "pleroma_api can't merge, and a comment, review or release through it takes
     try r.git.finish();
 }
 
+test "pleroma_gh takes the gh rule of the repo it names, and refuses a command it doesn't run" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"gh\":\"approve\",\"api\":\"free\",\"account\":\"work-login\"}}}");
+
+    // Filed under another kind and repo: preflight sets both from the action. The pinned
+    // account acts, so gh isn't asked who it is.
+    const close = "{\"kind\":\"gh\",\"repo\":\"acme/widgets\",\"args\":[\"pr\",\"close\",\"12\",\"--delete-branch\"]}";
+    var c = approvalRequest(.api, "me/scratch", close);
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+    try testing.expectEqual(model.ApprovalKind.gh, c.approval_request.kind);
+    try testing.expectEqualStrings("acme/widgets", c.approval_request.repo);
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), c.approval_request.rule);
+    try testing.expectEqualStrings("work-login", c.approval_request.login.?);
+    try testing.expectEqualStrings("gh pr close 12 --delete-branch -R acme/widgets as @work-login", c.approval_request.summary);
+    try testing.expectEqual(@as(usize, 0), c.approval_request.conditions.len);
+    try testing.expect(c.approval_request.head == null);
+    const stored = try actionOf(&r, c);
+    try testing.expectEqualStrings("acme/widgets", stored.gh.repo);
+    try testing.expectEqual(@as(usize, 4), stored.gh.args.len);
+    try r.git.finish();
+
+    // A repo no rule names is free, and gh says who acts.
+    r.git = .{ .calls = &.{try call(&r, &gh_login, FakeGit.ok(0, "me-login\n", ""))} };
+    var mine = approvalRequest(.gh, "me/scratch", "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"run\",\"rerun\",\"4242\",\"--failed\"]}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &mine));
+    try testing.expectEqual(@as(?model.ApprovalRule, .free), mine.approval_request.rule);
+    try testing.expectEqualStrings("me-login", mine.approval_request.login.?);
+    try testing.expectEqualStrings("gh run rerun 4242 --failed -R me/scratch as @me-login", mine.approval_request.summary);
+    try r.git.finish();
+
+    // Only the five commands, and nothing that names another repo: refused before anything runs.
+    const refused = [_][]const u8{
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"pr\",\"merge\",\"12\"]}",
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"pr\",\"close\",\"12\",\"-R\",\"acme/widgets\"]}",
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"pr\",\"close\",\"https://github.com/acme/widgets/pull/12\"]}",
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"pr\",\"close\",\"--comment\"]}",
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"pr\",\"close\",\"-d\"]}",
+        "{\"kind\":\"gh\",\"repo\":\"me/scratch\",\"args\":[\"workflow\",\"run\",\"ci.yml\",\"-F\",\"notes=@notes.md\"]}",
+    };
+    for (refused) |action| {
+        var bad = approvalRequest(.gh, "me/scratch", action);
+        const ref = (try r.check(sabaoth, &bad)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(routing.Code.bad_input, ref.code);
+        try testing.expect(std.mem.find(u8, ref.message, "pleroma_gh runs") != null);
+    }
+    try r.git.finish();
+}
+
+test "a pleroma_gh close that comments takes the comment rule too, and an API call that does a gh command the gh rule too" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try approvalsOn(&r, &env, "{\"repos\":{\"acme/*\":{\"gh\":\"free\",\"comment\":\"approve\",\"account\":\"work-login\"}}}");
+    const Ruled = struct { args: []const u8, want: model.ApprovalRule };
+    const closes = [_]Ruled{
+        .{ .args = "\"pr\",\"close\",\"12\",\"--delete-branch\"", .want = .free },
+        .{ .args = "\"run\",\"rerun\",\"4242\"", .want = .free },
+        .{ .args = "\"pr\",\"close\",\"12\",\"--comment\",\"Superseded by #13.\"", .want = .approve },
+        .{ .args = "\"pr\",\"close\",\"12\",\"--comment=bye\"", .want = .approve },
+        .{ .args = "\"pr\",\"close\",\"-c\",\"bye\",\"12\"", .want = .approve },
+        .{ .args = "\"pr\",\"close\",\"-dcbye\",\"12\"", .want = .approve },
+    };
+    for (closes) |k| {
+        var c = approvalRequest(.gh, "acme/widgets", try std.fmt.allocPrint(r.a(), "{{\"kind\":\"gh\",\"repo\":\"acme/widgets\",\"args\":[{s}]}}", .{k.args}));
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+        if (c.approval_request.rule != k.want) std.debug.print("{s}\n", .{k.args});
+        try testing.expectEqual(@as(?model.ApprovalRule, k.want), c.approval_request.rule);
+    }
+    // The dialog ends with the comment, in full.
+    var shown = approvalRequest(.gh, "acme/widgets", "{\"kind\":\"gh\",\"repo\":\"acme/widgets\",\"args\":[\"pr\",\"close\",\"12\",\"--comment\",\"Superseded by #13.\"]}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &shown));
+    try testing.expect(std.mem.endsWith(u8, shown.approval_request.display, "\n\nSuperseded by #13."));
+
+    // The API calls that do what the gh commands do take the stricter of the api and gh rules.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"repos\":{\"acme/*\":{\"api\":\"free\",\"gh\":\"approve\",\"account\":\"work-login\"}}}}" });
+    const Call = struct { method: []const u8, path: []const u8, want: model.ApprovalRule };
+    const calls = [_]Call{
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/rerun", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/rerun-failed-jobs", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/jobs/77/rerun", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/cancel", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/runs/4242/force-cancel", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/actions/workflows/ci.yml/dispatches", .want = .approve },
+        .{ .method = "PATCH", .path = "repos/acme/widgets/pulls/12", .want = .approve },
+        .{ .method = "PUT", .path = "repos/acme/widgets/pulls/12/update-branch", .want = .approve },
+        .{ .method = "POST", .path = "repos/acme/widgets/labels", .want = .free },
+        .{ .method = "GET", .path = "repos/acme/widgets/actions/runs/4242", .want = .free },
+    };
+    for (calls) |k| {
+        var c = approvalRequest(.api, "acme/widgets", try apiAction(&r, k.method, k.path, null));
+        try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
+        if (c.approval_request.rule != k.want) std.debug.print("{s} {s}\n", .{ k.method, k.path });
+        try testing.expectEqual(@as(?model.ApprovalRule, k.want), c.approval_request.rule);
+    }
+    // Closing a PR as an issue too. (GraphQL is the GitHub API's, which always asks.)
+    var issue_close = approvalRequest(.api, "acme/widgets", "{\"kind\":\"api\",\"repo\":\"acme/widgets\",\"method\":\"PATCH\",\"path\":\"repos/acme/widgets/issues/12\",\"fields\":[{\"key\":\"state\",\"value\":\"closed\"}]}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &issue_close));
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), issue_close.approval_request.rule);
+    var issue_title = approvalRequest(.api, "acme/widgets", "{\"kind\":\"api\",\"repo\":\"acme/widgets\",\"method\":\"PATCH\",\"path\":\"repos/acme/widgets/issues/12\",\"fields\":[{\"key\":\"title\",\"value\":\"x\"}]}");
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &issue_title));
+    try testing.expectEqual(@as(?model.ApprovalRule, .free), issue_title.approval_request.rule);
+    // The api rule still holds when it is the stricter one.
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "data/config.json", .data = "{\"approvals\":{\"repos\":{\"acme/*\":{\"api\":\"approve\",\"gh\":\"free\",\"account\":\"work-login\"}}}}" });
+    var strict = approvalRequest(.api, "acme/widgets", try apiAction(&r, "POST", "repos/acme/widgets/actions/runs/4242/rerun", null));
+    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &strict));
+    try testing.expectEqual(@as(?model.ApprovalRule, .approve), strict.approval_request.rule);
+    try r.git.finish();
+}
+
 test "a custom harness's Archon or Familiar isn't woken or resumed while approvals is on" {
     var r: Rig = undefined;
     try r.init();
