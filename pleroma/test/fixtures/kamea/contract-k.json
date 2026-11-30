@@ -1,0 +1,206 @@
+{
+  "ok": true,
+  "kamea": {
+    "archon": "ialdabaoth-2",
+    "name": "Ialdabaoth",
+    "planet": "saturn",
+    "order": 3,
+    "magic": 15,
+    "square": [
+      [
+        8,
+        3,
+        4
+      ],
+      [
+        1,
+        5,
+        9
+      ],
+      [
+        6,
+        7,
+        2
+      ]
+    ],
+    "transform": {
+      "id": 1,
+      "name": "r90"
+    },
+    "genesis": {
+      "seq": 101,
+      "provenance": "anu_qrng",
+      "samples": 1024,
+      "attractor": {
+        "row": 1,
+        "col": 2,
+        "value": 9,
+        "z": 2.31
+      },
+      "void": {
+        "row": 1,
+        "col": 0,
+        "value": 1,
+        "z": -1.98
+      },
+      "power": 2.31,
+      "magic_line": null,
+      "sigil": [
+        [
+          1,
+          2
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    "cast": {
+      "seq": 160,
+      "mode": "cast",
+      "provenance": "os_fallback",
+      "samples": 1024,
+      "attractor": {
+        "row": 1,
+        "col": 1,
+        "value": 5,
+        "z": 2.75
+      },
+      "void": {
+        "row": 2,
+        "col": 2,
+        "value": 2,
+        "z": -2.04
+      },
+      "power": 2.75,
+      "magic_line": "row 2",
+      "sigil": [
+        [
+          1,
+          1
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          2
+        ]
+      ],
+      "reading": {
+        "attractor": "Ship the smallest slice that proves the idea.",
+        "void": "Stop polishing what nobody reads."
+      }
+    },
+    "strokes": [
+      {
+        "seq": 101,
+        "ts": 1795842001000,
+        "kind": "genesis",
+        "agent": "ialdabaoth-2",
+        "agent_name": "Ialdabaoth",
+        "agent_kind": "archon",
+        "ordinal": 0,
+        "row": 1,
+        "col": 0,
+        "value": 1
+      },
+      {
+        "seq": 107,
+        "ts": 1795842060000,
+        "kind": "decision",
+        "agent": "ialdabaoth-2",
+        "agent_name": "Ialdabaoth",
+        "agent_kind": "archon",
+        "ordinal": 1,
+        "row": 2,
+        "col": 2,
+        "value": 2
+      },
+      {
+        "seq": 130,
+        "ts": 1795842400000,
+        "kind": "note",
+        "agent": "ialdabaoth-2/kamea-math",
+        "agent_name": "kamea-math",
+        "agent_kind": "claude",
+        "ordinal": 2,
+        "row": 0,
+        "col": 1,
+        "value": 3
+      },
+      {
+        "seq": 152,
+        "ts": 1795843000000,
+        "kind": "result",
+        "agent": "ialdabaoth-2/kamea-view",
+        "agent_name": "kamea-view",
+        "agent_kind": "agy",
+        "ordinal": 3,
+        "row": 0,
+        "col": 2,
+        "value": 4
+      },
+      {
+        "seq": 160,
+        "ts": 1795843100000,
+        "kind": "oracle",
+        "agent": "ialdabaoth-2",
+        "agent_name": "Ialdabaoth",
+        "agent_kind": "archon",
+        "ordinal": 4,
+        "row": 1,
+        "col": 1,
+        "value": 5
+      }
+    ],
+    "balance": {
+      "rows": [
+        2,
+        0,
+        1
+      ],
+      "cols": [
+        0,
+        0,
+        3
+      ],
+      "harmony": 0.4,
+      "word": "harmonic"
+    }
+  }
+}

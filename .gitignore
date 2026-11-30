@@ -1,0 +1,27 @@
+# Build outputs & caches
+zig-out/
+.zig-cache/
+node_modules/
+ui/dist/
+
+# Local tooling & agent workspace state
+tools.local.json
+.superpowers/
+.worktrees/
+.agents/
+spikes/out/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+
+# Secrets & local runtime state (defense-in-depth)
+*.key
+anu-qrng.key
+server.json
+qrng-pool.bin
+.env
+.env.*
+!.env.example

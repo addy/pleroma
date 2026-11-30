@@ -1,0 +1,443 @@
+//! pleroma mcp: the stdio MCP server agents launch. The tool list follows the
+//! agent's role (PLEROMA_ROLE, else one /v1/whoami at start-up, else only the
+//! tools Archons and Familiars share). With PLEROMA_AGENT unset there are no tools, and no
+//! file is read and no socket opened. Every tool call builds its own Client, so
+//! a server that was down at launch, or restarted on a new port, is found again.
+
+const std = @import("std");
+const rt = @import("../rt.zig");
+const model = @import("../core/model.zig");
+const log_mod = @import("../log.zig");
+const mcp = @import("../mcp/server.zig");
+const client_mod = @import("client.zig");
+const ops = @import("ops.zig");
+const paths = @import("../paths.zig");
+const billing_config = @import("../billing/config.zig");
+
+const Allocator = std.mem.Allocator;
+const Client = client_mod.Client;
+const Value = std.json.Value;
+
+pub const unreachable_text = "Pleroma's server isn't reachable right now. Try again in a moment.";
+const conversation_key = "antigravity.google/root_conversation_id";
+
+const Role = enum { archon, familiar, aeon, unknown };
+/// The roles a tool is offered to.
+const Who = struct { archon: bool = false, familiar: bool = false, aeon: bool = false };
+const both: Who = .{ .archon = true, .familiar = true };
+const every: Who = .{ .archon = true, .familiar = true, .aeon = true };
+
+const RunFn = *const fn (c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome;
+const Tool = struct {
+    name: []const u8,
+    who: Who,
+    description: []const u8,
+    schema: []const u8,
+    run: RunFn,
+    /// Replaces schema in the tool list while the API billing module is on.
+    api_schema: ?[]const u8 = null,
+};
+
+pub const billing_off_text = ops.billing_off_text;
+
+/// Everything a tool call needs besides its arguments.
+const State = struct {
+    log: ?*log_mod.FileLog = null,
+    /// The API billing module's switch, read once at start-up.
+    api_billing: bool = false,
+};
+
+/// args are the arguments after "mcp"; there are none.
+pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
+    _ = args;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const env = rt.env();
+
+    var server = mcp.Server.init(gpa, .{});
+    defer server.deinit();
+    var state: State = .{};
+    var file_log: log_mod.FileLog = undefined;
+
+    if (nonEmpty(env, "PLEROMA_AGENT") != null) {
+        if (nonEmpty(env, "PLEROMA_MCP_LOG")) |path| {
+            if (log_mod.FileLog.open(rt.io(), std.Io.Dir.cwd(), path)) |l| {
+                file_log = l;
+                state.log = &file_log;
+            } else |_| {}
+        }
+        const role = resolveRole(arena_state.allocator(), env);
+        // Claude Code's environment carries PLEROMA_DATA, so this is serve's config.json.
+        if (paths.dataDir(arena_state.allocator(), env)) |data| {
+            state.api_billing = billing_config.load(arena_state.allocator(), rt.io(), env, data).enabled;
+        } else |_| {}
+        for (tools) |t| {
+            const wanted = switch (role) {
+                .archon => t.who.archon,
+                .familiar => t.who.familiar,
+                .aeon => t.who.aeon,
+                .unknown => t.who.archon and t.who.familiar,
+            };
+            if (wanted) try server.addTool(.{ .name = t.name, .description = t.description, .input_schema_json = if (state.api_billing) t.api_schema orelse t.schema else t.schema, .func = handle, .ctx = &state });
+        }
+    }
+    defer if (state.log) |l| l.close();
+
+    try server.serveStdio();
+    return 0;
+}
+
+fn resolveRole(arena: Allocator, env: *const std.process.Environ.Map) Role {
+    if (nonEmpty(env, "PLEROMA_ROLE")) |r| {
+        if (std.mem.eql(u8, r, "archon")) return .archon;
+        if (std.mem.eql(u8, r, "familiar")) return .familiar;
+        if (std.mem.eql(u8, r, "aeon")) return .aeon;
+    }
+    const c = Client.fromEnv(arena, rt.io(), env) catch return .unknown;
+    const reply = c.get(arena, "/v1/whoami") catch return .unknown;
+    if (reply.status != 200 or reply.json != .object) return .unknown;
+    const agent = reply.json.object.get("agent") orelse return .unknown;
+    if (agent != .object) return .unknown;
+    const role = agent.object.get("role") orelse return .unknown;
+    if (role != .string) return .unknown;
+    return std.meta.stringToEnum(Role, role.string) orelse .unknown;
+}
+
+fn handle(ctx: ?*anyopaque, arena: Allocator, call: mcp.ToolCall) anyerror!mcp.ToolResult {
+    const state: *State = @ptrCast(@alignCast(ctx.?));
+    const tool = for (tools) |t| {
+        if (std.mem.eql(u8, t.name, call.name)) break t;
+    } else return .{ .text = "Unknown tool.", .is_error = true };
+
+    var client = Client.fromEnv(arena, rt.io(), rt.env()) catch return finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true });
+    if (client.identity == .agent) if (call.meta) |m| if (m == .object) if (m.object.get(conversation_key)) |conv| {
+        if (conv == .string) client.identity.agent.conversation = conv.string;
+    };
+
+    var args: Args = .{ .arena = arena, .obj = call.arguments.object, .api_billing = state.api_billing };
+    const outcome = tool.run(&client, arena, &args) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        _ = finish(state, call.name, "error", .{ .text = "" });
+        return err;
+    };
+    return switch (outcome) {
+        .ok => |text| finish(state, call.name, "ok", .{ .text = text }),
+        .refused => |msg| finish(state, call.name, "refused", .{ .text = msg, .is_error = true }),
+        .unreachable_server => finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true }),
+    };
+}
+
+/// Logs the tool's name and outcome, never its arguments or text.
+fn finish(state: *State, name: []const u8, outcome: []const u8, result: mcp.ToolResult) mcp.ToolResult {
+    if (state.log) |l| l.log().write(.info, "tool {s} {s}", .{ name, outcome });
+    return result;
+}
+
+// ---- arguments ---------------------------------------------------------------------
+
+/// Reads a tool call's arguments. The first bad one is remembered in bad and
+/// the getters return placeholders, so a tool checks bad once, before running.
+const Args = struct {
+    arena: Allocator,
+    obj: std.json.ObjectMap,
+    bad: ?[]const u8 = null,
+    /// The module's switch: with it off, billing is refused.
+    api_billing: bool = false,
+
+    fn fault(self: *Args, key: []const u8, what: []const u8) void {
+        if (self.bad == null) self.bad = std.fmt.allocPrint(self.arena, "Argument '{s}' {s}.", .{ key, what }) catch "Bad argument.";
+    }
+
+    fn value(self: *Args, key: []const u8, required: bool) ?Value {
+        const v = self.obj.get(key) orelse {
+            if (required) self.fault(key, "is required");
+            return null;
+        };
+        if (v == .null) {
+            if (required) self.fault(key, "is required");
+            return null;
+        }
+        return v;
+    }
+
+    fn string(self: *Args, key: []const u8) []const u8 {
+        const v = self.value(key, true) orelse return "";
+        if (v != .string) {
+            self.fault(key, "must be a string");
+            return "";
+        }
+        return v.string;
+    }
+
+    fn optString(self: *Args, key: []const u8) ?[]const u8 {
+        const v = self.value(key, false) orelse return null;
+        if (v != .string) {
+            self.fault(key, "must be a string");
+            return null;
+        }
+        return v.string;
+    }
+
+    fn optUint(self: *Args, key: []const u8, comptime T: type) ?T {
+        const v = self.value(key, false) orelse return null;
+        if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(T)) {
+            self.fault(key, "must be a non-negative integer");
+            return null;
+        }
+        return @intCast(v.integer);
+    }
+
+    fn uint(self: *Args, key: []const u8, comptime T: type) T {
+        if (self.value(key, true) == null) return 0;
+        return self.optUint(key, T) orelse 0;
+    }
+
+    fn flag(self: *Args, key: []const u8) bool {
+        const v = self.value(key, false) orelse return false;
+        if (v != .bool) {
+            self.fault(key, "must be true or false");
+            return false;
+        }
+        return v.bool;
+    }
+
+    fn optEnum(self: *Args, comptime E: type, key: []const u8) ?E {
+        const s = self.optString(key) orelse return null;
+        return std.meta.stringToEnum(E, s) orelse {
+            self.fault(key, "isn't a known value");
+            return null;
+        };
+    }
+
+    fn enumOf(self: *Args, comptime E: type, key: []const u8) E {
+        if (self.value(key, true) == null) return @enumFromInt(0);
+        return self.optEnum(E, key) orelse @enumFromInt(0);
+    }
+
+    fn strings(self: *Args, key: []const u8) []const []const u8 {
+        const v = self.value(key, false) orelse return &.{};
+        if (v != .array) {
+            self.fault(key, "must be a list of strings");
+            return &.{};
+        }
+        const out = self.arena.alloc([]const u8, v.array.items.len) catch return &.{};
+        for (v.array.items, out) |item, *o| {
+            if (item != .string) {
+                self.fault(key, "must be a list of strings");
+                return &.{};
+            }
+            o.* = item.string;
+        }
+        return out;
+    }
+
+    /// billing, refused while the module is off.
+    fn billing(self: *Args) ?model.Billing {
+        const b = self.optEnum(model.Billing, "billing") orelse return null;
+        if (!self.api_billing and self.bad == null) self.bad = billing_off_text;
+        return b;
+    }
+
+    fn check(self: *Args) ?ops.Outcome {
+        return if (self.bad) |m| .{ .refused = m } else null;
+    }
+};
+
+// ---- tools -------------------------------------------------------------------------
+
+/// Every tool's name, in table order.
+pub const tool_names: []const []const u8 = blk: {
+    var names: [tools.len][]const u8 = undefined;
+    for (tools, 0..) |t, i| names[i] = t.name;
+    const final = names;
+    break :blk &final;
+};
+
+const tools = [_]Tool{
+    .{ .name = "pleroma_whoami", .who = every, .description = "Say who you are in Pleroma: your name, role, goal and state.", .schema = "{\"type\":\"object\",\"properties\":{}}", .run = runWhoami },
+    .{ .name = "pleroma_send", .who = both, .description = "Send a message to another agent. A Familiar can address only its own Archon: 'archon', or the Archon's name. An Archon can address its own Familiars by slug, and other Archons by name. Mail never reaches the user: an Archon reaches the user with pleroma_ask.", .schema = 
+    \\{"type":"object","properties":{"to":{"type":"string","description":"Who gets the message."},"text":{"type":"string"},"reply_to":{"type":"integer","description":"The mail number this answers."}},"required":["to","text"]}
+    , .run = runSend },
+    .{ .name = "pleroma_reply", .who = both, .description = "Answer a message you received, by its mail number.", .schema = 
+    \\{"type":"object","properties":{"mail":{"type":"integer","description":"The mail number you are answering."},"text":{"type":"string"}},"required":["mail","text"]}
+    , .run = runReply },
+    .{ .name = "pleroma_inbox", .who = both, .description = "Read your unread messages.", .schema = 
+    \\{"type":"object","properties":{"peek":{"type":"boolean","description":"Read without marking the messages read."}}}
+    , .run = runInbox },
+    .{ .name = "pleroma_state", .who = both, .description = "Declare your own state.", .schema = 
+    \\{"type":"object","properties":{"state":{"type":"string","enum":["working","waiting","idle","blocked"]}},"required":["state"]}
+    , .run = runState },
+    .{ .name = "pleroma_codex_add", .who = every, .description = "Record a note, decision, result, checkpoint or file list in your Codex. A Familiar's entries go in its Archon's Codex; an Aeon's are his own.", .schema = 
+    \\{"type":"object","properties":{"kind":{"type":"string","enum":["note","decision","result","checkpoint","files"]},"text":{"type":"string"}},"required":["kind","text"]}
+    , .run = runCodexAdd },
+    .{ .name = "pleroma_codex_show", .who = every, .description = "Show the latest entries of your Codex. A Familiar sees its Archon's Codex; an Aeon sees his own.", .schema = 
+    \\{"type":"object","properties":{"last":{"type":"integer","description":"How many entries; 20 by default."}}}
+    , .run = runCodexShow },
+    .{ .name = "pleroma_oracle", .who = both, .description = "Consult the oracle on your Archon's Kamea. cast reads its Attractor and Void as two strategies (or two of your options); lot picks one of your options fairly; seed gives a 32-byte seed and a balanced matrix.", .schema = 
+    \\{"type":"object","properties":{"mode":{"type":"string","enum":["cast","lot","seed"]},"options":{"type":"array","items":{"type":"string"},"description":"For cast, what the values read; for lot, 2 or more to pick from."},"question":{"type":"string","description":"What you are asking, for the Codex."}},"required":["mode"]}
+    , .run = runOracle },
+    .{ .name = "pleroma_ask", .who = .{ .archon = true }, .description = "Ask the user a question. End your turn right after.", .schema = 
+    \\{"type":"object","properties":{"text":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}}},"required":["text"]}
+    , .run = runAsk },
+    .{ .name = "pleroma_spawn", .who = .{ .archon = true }, .description = "Spawn a Familiar to work for you.", .schema = 
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, agy, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"level":{"type":"string","enum":["low","medium","high","xhigh"]},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."}},"required":["slug","agent"]}
+    , .run = runSpawn, .api_schema = 
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, agy, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"level":{"type":"string","enum":["low","medium","high","xhigh"]},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."},"billing":{"type":"string","enum":["subscription","api"],"description":"Who pays for a Claude Familiar: the subscription (the default) or the user's API key. An API Familiar runs headless; Pleroma moves it to the subscription when the month's budget runs out."}},"required":["slug","agent"]}
+    },
+    .{ .name = "pleroma_pause", .who = .{ .archon = true }, .description = "Ask one of your Familiars to pause.", .schema = 
+    \\{"type":"object","properties":{"familiar":{"type":"string"}},"required":["familiar"]}
+    , .run = runPause },
+    .{ .name = "pleroma_resume", .who = .{ .archon = true }, .description = "Resume a paused Familiar.", .schema = 
+    \\{"type":"object","properties":{"familiar":{"type":"string"},"fresh":{"type":"boolean","description":"Start a new conversation, after a failed resume."}},"required":["familiar"]}
+    , .run = runResume, .api_schema = 
+    \\{"type":"object","properties":{"familiar":{"type":"string"},"fresh":{"type":"boolean","description":"Start a new conversation, after a failed resume."},"billing":{"type":"string","enum":["subscription"],"description":"Resume a paused API Familiar on the subscription, for example when it is blocked on an action it isn't permitted to take."}},"required":["familiar"]}
+    },
+    .{ .name = "pleroma_done", .who = .{ .familiar = true }, .description = "Report your work finished. End your turn right after.", .schema = 
+    \\{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}
+    , .run = runDone },
+    .{ .name = "pleroma_fail", .who = .{ .familiar = true }, .description = "Report that you cannot finish. End your turn right after.", .schema = 
+    \\{"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"]}
+    , .run = runFail },
+    .{ .name = "pleroma_verdict", .who = .{ .archon = true, .aeon = true }, .description = "Give your verdict on work held in review. An Archon decides on one of its Familiars: pass (it is done), fix (it goes back to work with your notes) or fail; Pleroma mails you when one needs your decision. Horos gives pass or fix on the review he was given, then ends his turn.", .schema = 
+    \\{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fix","fail"]},"notes":{"type":"string","description":"What to change, for fix; optional for pass and fail."},"familiar":{"type":"string","description":"The Familiar's slug. An Archon names it; Horos may leave it out."}},"required":["verdict"]}
+    , .run = runVerdict },
+};
+
+fn runWhoami(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    _ = a;
+    return ops.whoami(c, arena);
+}
+
+fn runSend(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const to = a.string("to");
+    const text = a.string("text");
+    const reply_to = a.optUint("reply_to", u64);
+    if (a.check()) |o| return o;
+    return ops.send(c, arena, to, text, reply_to);
+}
+
+fn runReply(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const mail = a.uint("mail", u64);
+    const text = a.string("text");
+    if (a.check()) |o| return o;
+    return ops.reply(c, arena, mail, text);
+}
+
+fn runInbox(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const peek = a.flag("peek");
+    if (a.check()) |o| return o;
+    return ops.inbox(c, arena, peek);
+}
+
+fn runState(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const state = a.enumOf(model.AgentState, "state");
+    if (a.check()) |o| return o;
+    return ops.setState(c, arena, state);
+}
+
+fn runCodexAdd(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const kind = a.enumOf(model.CodexKind, "kind");
+    if (!kind.agentWritable()) a.fault("kind", "must be note, decision, result, checkpoint or files");
+    const text = a.string("text");
+    if (a.check()) |o| return o;
+    return ops.codexAdd(c, arena, kind, text);
+}
+
+fn runCodexShow(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const last = a.optUint("last", u32);
+    if (a.check()) |o| return o;
+    return ops.codexShow(c, arena, last);
+}
+
+fn runOracle(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const mode = a.enumOf(model.OracleMode, "mode");
+    const options = a.strings("options");
+    const question = a.optString("question");
+    if (a.check()) |o| return o;
+    return ops.oracle(c, arena, mode, options, question);
+}
+
+fn runAsk(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const text = a.string("text");
+    const choices = a.strings("choices");
+    if (a.check()) |o| return o;
+    return ops.ask(c, arena, text, choices);
+}
+
+fn runSpawn(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const agent_raw = a.string("agent");
+    var kind: model.AgentKind = .claude;
+    var harness: ?[]const u8 = null;
+    if (a.bad == null) {
+        if (std.mem.eql(u8, agent_raw, "claude")) {
+            kind = .claude;
+        } else if (std.mem.eql(u8, agent_raw, "agy")) {
+            kind = .agy;
+        } else if (std.mem.eql(u8, agent_raw, "custom")) {
+            kind = .custom;
+            harness = a.optString("harness");
+            if (harness == null) a.fault("harness", "is required when agent is 'custom'");
+        } else if (agent_raw.len == 0) {
+            a.fault("agent", "must not be empty");
+        } else {
+            kind = .custom;
+            harness = agent_raw;
+        }
+    }
+    const spawn_args: ops.SpawnArgs = .{
+        .slug = a.string("slug"),
+        .agent = kind,
+        .harness = harness,
+        .level = a.optEnum(model.AgyLevel, "level"),
+        .model = a.optString("model"),
+        .effort = a.optEnum(model.Effort, "effort"),
+        .worktree = a.flag("worktree"),
+        .cwd = a.optString("cwd"),
+        .brief_file = a.optString("brief_file"),
+        .verify = a.optString("verify"),
+        .verify_timeout_s = a.optUint("verify_timeout_s", u32),
+        .review = a.flag("review"),
+        .billing = a.billing() orelse .subscription,
+    };
+    if (a.check()) |o| return o;
+    return ops.spawn(c, arena, spawn_args);
+}
+
+fn runPause(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const familiar = a.string("familiar");
+    if (a.check()) |o| return o;
+    return ops.pause(c, arena, familiar);
+}
+
+fn runResume(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const familiar = a.string("familiar");
+    const fresh = a.flag("fresh");
+    const billing = a.billing();
+    if (a.check()) |o| return o;
+    return ops.resumeFamiliar(c, arena, familiar, fresh, billing);
+}
+
+fn runDone(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const summary = a.string("summary");
+    if (a.check()) |o| return o;
+    return ops.done(c, arena, summary);
+}
+
+fn runFail(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const reason = a.string("reason");
+    if (a.check()) |o| return o;
+    return ops.fail(c, arena, reason);
+}
+
+fn runVerdict(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
+    const verdict = a.enumOf(model.Verdict, "verdict");
+    const familiar = a.optString("familiar");
+    const notes = a.optString("notes");
+    if (a.check()) |o| return o;
+    return ops.verdict(c, arena, .{ .verdict = verdict, .familiar = familiar, .notes = notes });
+}
+
+fn nonEmpty(env: *const std.process.Environ.Map, key: []const u8) ?[]const u8 {
+    const v = env.get(key) orelse return null;
+    return if (v.len == 0) null else v;
+}

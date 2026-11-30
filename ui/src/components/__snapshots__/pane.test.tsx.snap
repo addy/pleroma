@@ -1,0 +1,165 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`the sketch at 120x30 1`] = `
+" PLEROMA  3 archons · 4 familiars · 1 ask   API Nov $12.40/$100                                               󰌘 live
+╭─ 󱜸 ASKS ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▌ 󰛄 Sabaoth    2m  󱜸 question  Which auth provider: Clerk or Auth.js?                         [enter] jump  [a]nswer │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH ────────────────────────────────────────────────────────╮
+│ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ 󰣉 ship the login redesign                                          │
+│ ├ 󰛄 fix-auth  󰒓 working                        ││ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware        │
+│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
+│ 󰛄 Iao         󰔟 waiting   2 fam                ││ codex                                                              │
+│ ├ 󰛄 schema    󰒓 working                        ││  12:04  󰎞 note       needs fix-auth's middleware first             │
+│ └ 󰛄 docs      󰒓 working                        ││  12:03  󰎞 note       editing the session middleware                │
+│ 󰛄 Horaios     󰒲 sleeping                       ││  12:01  󰊛 decision   keep existing session                         │
+│ └ 󰛄 paid      󰏥 paused    $1.23                ││  11:52  󰈼 result     schema migrated                               │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+                                                                                                                        
+[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] help                                                                     
+"
+`;
+
+exports[`without the module the pane draws as pane-icons drew it 1`] = `
+" PLEROMA  3 archons · 4 familiars · 1 ask                                                                     󰌘 live
+╭─ 󱜸 ASKS ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▌ 󰛄 Sabaoth    2m  󱜸 question  Which auth provider: Clerk or Auth.js?                         [enter] jump  [a]nswer │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH ────────────────────────────────────────────────────────╮
+│ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ 󰣉 ship the login redesign                                          │
+│ ├ 󰛄 fix-auth  󰒓 working                        ││ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware        │
+│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
+│ 󰛄 Iao         󰔟 waiting   2 fam                ││ codex                                                              │
+│ ├ 󰛄 schema    󰒓 working                        ││  12:04  󰎞 note       needs fix-auth's middleware first             │
+│ └ 󰛄 docs      󰒓 working                        ││  12:03  󰎞 note       editing the session middleware                │
+│ 󰛄 Horaios     󰒲 sleeping                       ││  12:01  󰊛 decision   keep existing session                         │
+│                                                ││  11:52  󰈼 result     schema migrated                               │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+                                                                                                                        
+[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] help                                                                     
+"
+`;
+
+exports[`without the module the pane draws as pane-icons drew it 2`] = `
+" PLEROMA  3 archons · 4 familiars · 1 ask                             󰌘 live
+╭─ 󱜸 ASKS ─────────────────────────────────────────────────────────────────────╮
+│ ▌ 󰛄 Sabaoth    2m  󱜸 question  Which auth provider: Clerk or Auth.js?        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ ARCHONS ────────────────────────────────────────────────────────────────────╮
+│ 󰛄 Sabaoth     󱜸 asking    2 fam                                              │
+│ ├ 󰛄 fix-auth  󰒓 working                                                      │
+│ └ 󰫢 tests     󰔟 waiting     󰇮1                                               │
+│ 󰛄 Iao         󰔟 waiting   2 fam                                              │
+│ ├ 󰛄 schema    󰒓 working                                                      │
+│ └ 󰛄 docs      󰒓 working                                                      │
+│ 󰛄 Horaios     󰒲 sleeping                                                     │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ 󰛄 SABAOTH ──────────────────────────────────────────────────────────────────╮
+│ 󰣉 ship the login redesign                                                    │
+│ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware                  │
+│ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first               │
+│ codex                                                                        │
+│  12:04  󰎞 note       needs fix-auth's middleware first                       │
+│  12:03  󰎞 note       editing the session middleware                          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+                                                                                
+[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] help                             
+"
+`;
+
+exports[`without the module the pane draws as pane-icons drew it 3`] = `
+"PLEROMA  3 archons · 4 familiars · 1 ask  󰌘 live
+╭─ 󱜸 ASKS ─────────────────────────────────────╮
+│ ▌ Sabaoth    2m  question  Which auth provi… │
+╰──────────────────────────────────────────────╯
+╭─ ARCHONS ────────────────────────────────────╮
+│ 󰛄 Sabaoth     󱜸 asking    2 fam              │
+│ ├ 󰛄 fix-auth  󰒓 working                      │
+│ └ 󰫢 tests     󰔟 waiting     󰇮1               │
+│ 󰛄 Iao         󰔟 waiting   2 fam              │
+│ ├ 󰛄 schema    󰒓 working                      │
+│ └ 󰛄 docs      󰒓 working                      │
+│ 󰛄 Horaios     󰒲 sleeping                     │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+│                                              │
+╰──────────────────────────────────────────────╯
+                                                
+[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] …
+"
+`;
+
+exports[`kamea view at 120x30 from contract K fixture 1`] = `
+" PLEROMA  3 archons · 4 familiars · 1 ask   API Nov $12.40/$100                                               󰌘 live
+╭─ 󱜸 ASKS ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▌ 󰛄 Sabaoth    2m  󱜸 question  Which auth provider: Clerk or Auth.js?                         [enter] jump  [a]nswer │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH · KAMEA ────────────────────────────────────────────────╮
+│ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ saturn 3×3 · magic 15 · r90 · cast (os_fallback)                   │
+│ ├ 󰛄 fix-auth  󰒓 working                        ││                                                                    │
+│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││  8   3•  4•  │ ████ 2                                              │
+│ 󰛄 Iao         󰔟 waiting   2 fam                ││  1• ‹5›• 9   │ ·    0                                              │
+│ ├ 󰛄 schema    󰒓 working                        ││  6   7  (2)• │ ██   1                                              │
+│ └ 󰛄 docs      󰒓 working                        ││  ·   ·   █   cols                                                  │
+│ 󰛄 Horaios     󰒲 sleeping                       ││                                                                    │
+│ └ 󰛄 paid      󰏥 paused    $1.23                ││ harmony: harmonic (40%) · magic line: row 2                        │
+│                                                ││ attractor 5 (z +2.75)  void 2 (z -2.04)                            │
+│                                                ││ ‹5› Ship the smallest slice that proves the idea.                  │
+│                                                ││ (2) Stop polishing what nobody reads.                              │
+│                                                ││                                                                    │
+│                                                ││ sigil · ‹a› attractor · (v) void · • archon • claude • agy         │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+│                                                ││                                                                    │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+                                                                                                                        
+[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] help                                                                     
+"
+`;

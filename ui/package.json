@@ -1,0 +1,23 @@
+{
+  "name": "pleroma-ui",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run scripts/build.ts",
+    "demo": "bun dev/demo.ts",
+    "live": "bun dev/live.ts"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.9",
+    "@opentui/react": "0.9.9",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "@types/react": "^19.2",
+    "@types/bun": "^1.4"
+  }
+}

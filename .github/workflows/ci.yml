@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run Zig tests
+        working-directory: pleroma
+        run: zig build test
+
+      - name: Build pleroma (ReleaseSafe)
+        working-directory: pleroma
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Cross-compile macOS targets
+        if: matrix.os == 'macos-latest'
+        working-directory: pleroma
+        run: zig build check-macos
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: bun install --frozen-lockfile
+
+      - name: UI typecheck
+        working-directory: ui
+        run: bun run typecheck
+
+      - name: Run UI + live contract tests
+        working-directory: ui
+        run: bun test
+
+      - name: Build pleroma-ui binary
+        working-directory: ui
+        run: bun run build
+
+  hygiene:
+    name: Repo hygiene check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify no secret key files tracked
+        run: |
+          if git ls-files '*.key' '.env' '.env.*' 'tools.local.json' 'server.json' 'qrng-pool.bin' | grep -q .; then
+            echo "Forbidden local/secret file tracked in git!"
+            exit 1
+          fi
+
+      - name: Verify shell script syntax & executable bit
+        run: |
+          bash -n scripts/install.sh
+          test -x scripts/install.sh
