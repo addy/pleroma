@@ -92,6 +92,6 @@ pleroma/
 │   ├── src/
 │   └── dev/              # Fake server & demo harness (bun run demo)
 ├── scripts/              # One-command install.sh (macOS) & install.ps1 (Windows)
-├── docs/                 # Architecture, configuration, Quantum Kamea, press kit
+├── docs/                 # Architecture, configuration, harnesses, optional modules, press kit
 └── .github/workflows/    # macOS + Windows CI matrix
 ```
