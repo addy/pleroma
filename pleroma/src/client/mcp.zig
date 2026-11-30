@@ -19,7 +19,6 @@ const Client = client_mod.Client;
 const Value = std.json.Value;
 
 pub const unreachable_text = "Pleroma's server isn't reachable right now. Try again in a moment.";
-const conversation_key = "antigravity.google/root_conversation_id";
 
 const Role = enum { archon, familiar, aeon, unknown };
 /// The roles a tool is offered to.
@@ -109,10 +108,7 @@ fn handle(ctx: ?*anyopaque, arena: Allocator, call: mcp.ToolCall) anyerror!mcp.T
         if (std.mem.eql(u8, t.name, call.name)) break t;
     } else return .{ .text = "Unknown tool.", .is_error = true };
 
-    var client = Client.fromEnv(arena, rt.io(), rt.env()) catch return finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true });
-    if (client.identity == .agent) if (call.meta) |m| if (m == .object) if (m.object.get(conversation_key)) |conv| {
-        if (conv == .string) client.identity.agent.conversation = conv.string;
-    };
+    const client = Client.fromEnv(arena, rt.io(), rt.env()) catch return finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true });
 
     var args: Args = .{ .arena = arena, .obj = call.arguments.object, .api_billing = state.api_billing };
     const outcome = tool.run(&client, arena, &args) catch |err| {
@@ -280,9 +276,9 @@ const tools = [_]Tool{
     \\{"type":"object","properties":{"text":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}}},"required":["text"]}
     , .run = runAsk },
     .{ .name = "pleroma_spawn", .who = .{ .archon = true }, .description = "Spawn a Familiar to work for you.", .schema = 
-    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, agy, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"level":{"type":"string","enum":["low","medium","high","xhigh"]},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."}},"required":["slug","agent"]}
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."}},"required":["slug","agent"]}
     , .run = runSpawn, .api_schema = 
-    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, agy, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"level":{"type":"string","enum":["low","medium","high","xhigh"]},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."},"billing":{"type":"string","enum":["subscription","api"],"description":"Who pays for a Claude Familiar: the subscription (the default) or the user's API key. An API Familiar runs headless; Pleroma moves it to the subscription when the month's budget runs out."}},"required":["slug","agent"]}
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."},"billing":{"type":"string","enum":["subscription","api"],"description":"Who pays for a Claude Familiar: the subscription (the default) or the user's API key. An API Familiar runs headless; Pleroma moves it to the subscription when the month's budget runs out."}},"required":["slug","agent"]}
     },
     .{ .name = "pleroma_pause", .who = .{ .archon = true }, .description = "Ask one of your Familiars to pause.", .schema = 
     \\{"type":"object","properties":{"familiar":{"type":"string"}},"required":["familiar"]}
@@ -371,8 +367,6 @@ fn runSpawn(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
     if (a.bad == null) {
         if (std.mem.eql(u8, agent_raw, "claude")) {
             kind = .claude;
-        } else if (std.mem.eql(u8, agent_raw, "agy")) {
-            kind = .agy;
         } else if (std.mem.eql(u8, agent_raw, "custom")) {
             kind = .custom;
             harness = a.optString("harness");
@@ -388,7 +382,6 @@ fn runSpawn(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
         .slug = a.string("slug"),
         .agent = kind,
         .harness = harness,
-        .level = a.optEnum(model.AgyLevel, "level"),
         .model = a.optString("model"),
         .effort = a.optEnum(model.Effort, "effort"),
         .worktree = a.flag("worktree"),

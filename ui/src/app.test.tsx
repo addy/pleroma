@@ -432,8 +432,7 @@ test("h opens harnesses overlay: 1-click add preset, set default, remove, add cu
   expect(f).toContain("claude");
   expect(f).toContain("(default)");
 
-  // Move down twice to copilot (index 2) and press Enter -> 1-click add
-  r.t.mockInput.pressArrow("down");
+  // Move down once to copilot (index 1) and press Enter -> 1-click add
   r.t.mockInput.pressArrow("down");
   await frameWith(r, has("▶ copilot ◈"));
   r.t.mockInput.pressEnter();

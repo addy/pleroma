@@ -12,8 +12,6 @@ const testing = std.testing;
 const io = testing.io;
 const gpa = testing.allocator;
 
-const meta_key = "antigravity.google/root_conversation_id";
-
 /// An mcp child with piped stdin and stdout.
 const Mcp = struct {
     child: std.process.Child,
@@ -315,20 +313,6 @@ test "pleroma_send's description names only who can be addressed" {
         return;
     }
     return error.TestUnexpectedResult;
-}
-
-test "an agy conversation mismatch is isError" {
-    var fx: Fx = undefined;
-    try fx.init();
-    defer fx.deinit();
-    try fx.ts.ok(.{ .agent = "sabaoth/tests" }, .{ .bind_conversation = .{ .conversation_id = "c-1" } });
-    const m = try fx.start("sabaoth/tests", "familiar");
-    defer m.destroy();
-    const bad = try m.call(fx.a(), "pleroma_whoami", "{}", "{\"" ++ meta_key ++ "\":\"c-2\"}");
-    try testing.expect(bad.is_error);
-    const good = try m.call(fx.a(), "pleroma_whoami", "{}", "{\"" ++ meta_key ++ "\":\"c-1\"}");
-    try testing.expect(!good.is_error);
-    try testing.expect(std.mem.startsWith(u8, good.text, "You are tests, a Familiar of Sabaoth (agy)."));
 }
 
 const unreachable_text = "Pleroma's server isn't reachable right now. Try again in a moment.";

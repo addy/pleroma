@@ -235,7 +235,7 @@ fn run(gpa: Allocator, root: []const u8, port: u16, logger: Log) !u8 {
     defer if (agents_on) agents.deinit();
     if (agents_on) {
         try agents.register(&hub);
-        logger.write(.info, "agents: on (claude {s}, agy {s}, pleroma {s})", .{ agents.exes.claude, agents.exes.agy, agents.exes.pleroma });
+        logger.write(.info, "agents: on (claude {s}, pleroma {s})", .{ agents.exes.claude, agents.exes.pleroma });
     } else logger.write(.info, "agents: off", .{});
 
     // 5. The admin token, opt-in UI hosting config, then listen.

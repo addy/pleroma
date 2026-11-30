@@ -129,5 +129,5 @@ test "a new Archon with only genesis, oracle and a few notes is forming, not thr
 test "AgentKind tags" {
     try testing.expectEqualStrings("archon", @tagName(replay.AgentKind.archon));
     try testing.expectEqualStrings("claude", @tagName(replay.AgentKind.claude));
-    try testing.expectEqualStrings("agy", @tagName(replay.AgentKind.agy));
+    try testing.expectEqualStrings("custom", @tagName(replay.AgentKind.custom));
 }

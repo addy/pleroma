@@ -201,8 +201,9 @@ pub const Hub = struct {
         return decision.output;
     }
 
-    /// hooks: the agent's hook count now, for nudgeTaken.
-    pub const Nudge = struct { text: []const u8, newest_seq: u64, hooks: u64 };
+    /// hooks: the agent's hook count now, for nudgeTaken. instruction: an unread pause or sleep
+    /// request is among the mail, and no notice has announced it yet.
+    pub const Nudge = struct { text: []const u8, newest_seq: u64, hooks: u64, instruction: bool };
 
     /// The nudge for an agent's unread mail, or null when nothing is unread. Changes nothing.
     /// error.Unavailable once fatal.
@@ -213,8 +214,10 @@ pub const Hub = struct {
         defer self.mutex.unlock(io);
         const unread = try self.state.unread(arena, agent_id);
         if (unread.len == 0) return null;
-        const count = if (self.memory.get(agent_id)) |m| m.hook_count else 0;
-        return .{ .text = try hooks.mailNotice(arena, self.state, unread), .newest_seq = unread[unread.len - 1].seq, .hooks = count };
+        const mem = self.memory.get(agent_id) orelse hooks.Memory{};
+        var instruction = false;
+        for (unread) |m| instruction = instruction or (m.instruction and m.seq > mem.announced_through);
+        return .{ .text = try hooks.mailNotice(arena, self.state, unread), .newest_seq = unread[unread.len - 1].seq, .hooks = mem.hook_count, .instruction = instruction };
     }
 
     /// True when the agent took a nudge for mail through `through`, typed when its hook count was

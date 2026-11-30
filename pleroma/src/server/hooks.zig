@@ -1,40 +1,32 @@
-//! Hook decisions: what each Claude and agy hook prints, and which commands it
-//! submits, given the State and the agent's hook memory. Pure: reads the State,
-//! changes nothing. The Hub stores the memory and submits the commands.
+//! Hook decisions: what each Claude hook prints, and which commands it submits,
+//! given the State and the agent's hook memory. Pure: reads the State, changes
+//! nothing. The Hub stores the memory and submits the commands.
 
 const std = @import("std");
 const model = @import("../core/model.zig");
 const core = @import("../core/core.zig");
 const state_mod = @import("../core/state.zig");
-const identity = @import("../core/identity.zig");
-const roles = @import("../agents/roles.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
-pub const Kind = enum { claude, agy };
-pub const Event = enum { pre_tool, post_tool, stop, prompt, pre_invocation, post_invocation, session_start };
+pub const Kind = enum { claude };
+pub const Event = enum { pre_tool, post_tool, stop, prompt };
 
 /// hook_count: the agent's accepted hook calls other than stop, so a typed nudge can tell it
 /// was taken (P6 Task 1).
 pub const Memory = struct { announced_through: u64 = 0, stop_blocks: u8 = 0, hook_count: u64 = 0 };
 pub const max_stop_blocks: u8 = 2;
-/// accepted: false when an agy hook came from another conversation and was ignored.
 pub const Decision = struct { output: []const u8, commands: []const core.Command, memory: Memory, accepted: bool = true };
 
 const claude_events = [_]struct { []const u8, Event }{
     .{ "pre-tool", .pre_tool }, .{ "post-tool", .post_tool }, .{ "stop", .stop }, .{ "prompt", .prompt },
-};
-const agy_events = [_]struct { []const u8, Event }{
-    .{ "pre-tool", .pre_tool },             .{ "post-tool", .post_tool },             .{ "stop", .stop },
-    .{ "pre-invocation", .pre_invocation }, .{ "post-invocation", .post_invocation }, .{ "session-start", .session_start },
 };
 
 /// The event for a wire name, or null for one that kind doesn't have.
 pub fn parseEvent(kind: Kind, wire: []const u8) ?Event {
     const table: []const struct { []const u8, Event } = switch (kind) {
         .claude => &claude_events,
-        .agy => &agy_events,
     };
     for (table) |e| if (std.mem.eql(u8, e[0], wire)) return e[1];
     return null;
@@ -44,45 +36,27 @@ pub fn parseEvent(kind: Kind, wire: []const u8) ?Event {
 pub fn wireName(kind: Kind, event: Event) []const u8 {
     const table: []const struct { []const u8, Event } = switch (kind) {
         .claude => &claude_events,
-        .agy => &agy_events,
     };
     for (table) |e| if (e[1] == event) return e[0];
     return @tagName(event);
 }
 
-/// What a hook prints when it can't ask the server: nothing for Claude and for
-/// agy's PreToolUse (where {} would deny the tool), {} for agy's other events.
+/// What a hook prints when it can't ask the server: nothing for Claude.
 pub fn inertOutput(kind: Kind, event: Event) []const u8 {
+    _ = event;
     return switch (kind) {
         .claude => "",
-        .agy => if (event == .pre_tool) "" else "{}",
     };
 }
 
 const familiar_ask_denial = "Familiars don't ask the user. Message your Archon with pleroma_send, then end your turn.";
 const aeon_ask_denial = "Aeons don't ask the user. Finish your work, then end your turn.";
-const agy_archon_style =
-    \\## Output style
-    \\- Lead with the decision or next action; skip preambles, recaps, and closing pleasantries.
-    \\- Restate current state briefly across turns; keep lists to at most 5 items.
-    \\- Give concrete time estimates and make completed wins visible.
-;
 
 pub fn decide(arena: Allocator, state: *const state_mod.State, agent: *const state_mod.Agent, memory: Memory, kind: Kind, event: Event, input: Value) !Decision {
     var mem = memory;
     var commands: std.ArrayList(core.Command) = .empty;
     const unread = try state.unread(arena, agent.id);
     if (unread.len == 0 and reviewOf(agent) == null) mem.stop_blocks = 0;
-
-    if (kind == .agy) {
-        if (str(input, "conversationId")) |conv| {
-            switch (identity.checkConversation(agent.conversation_id, conv)) {
-                .mismatch => return .{ .output = inertOutput(kind, event), .commands = &.{}, .memory = memory, .accepted = false },
-                .unbound => try commands.append(arena, .{ .bind_conversation = .{ .conversation_id = conv } }),
-                .ok => {},
-            }
-        }
-    }
 
     const output: []const u8 = switch (kind) {
         .claude => switch (event) {
@@ -120,33 +94,6 @@ pub fn decide(arena: Allocator, state: *const state_mod.State, agent: *const sta
                 };
                 break :blk try json(arena, .{ .hookSpecificOutput = .{ .hookEventName = "PreToolUse", .permissionDecision = "deny", .permissionDecisionReason = denial } });
             },
-            else => "",
-        },
-        .agy => switch (event) {
-            .pre_invocation => blk: {
-                if (agent.state == .in_review) break :blk "{}";
-                const notice = try announce(arena, state, unread, &mem) orelse break :blk "{}";
-                break :blk try json(arena, .{ .injectSteps = .{.{ .systemMessage = .{ .systemMessage = notice } }} });
-            },
-            .stop => blk: {
-                const reason = try stopReason(arena, state, agent, unread, &mem) orelse break :blk "{}";
-                break :blk try json(arena, .{ .decision = "continue", .reason = reason });
-            },
-            .pre_tool => "",
-            .session_start => blk: {
-                if (agent.kind != .agy) break :blk "{}";
-                const text = switch (agent.role) {
-                    .familiar => blk2: {
-                        const archon = if (agent.archon) |id| state.get(id) else null;
-                        break :blk2 try std.fmt.allocPrint(arena, "{s}\n\nYour Archon is {s}.", .{ roles.familiar, if (archon) |a| a.name else "unknown" });
-                    },
-                    .archon => try std.fmt.allocPrint(arena, "{s}\n\nYou are Archon {s}.\n\n{s}", .{ roles.archon, agent.name, agy_archon_style }),
-                    .aeon => try std.fmt.allocPrint(arena, "{s}\n\nYou are {s}, an Aeon.", .{ roles.aeonRole(agent.id) orelse "", agent.name }),
-                };
-                break :blk try json(arena, .{ .injectSteps = .{.{ .systemMessage = .{ .systemMessage = text } }} });
-            },
-            .post_tool, .post_invocation => "{}",
-            .prompt => "{}",
         },
     };
     return .{ .output = output, .commands = commands.items, .memory = mem };

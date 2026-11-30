@@ -9,13 +9,13 @@ const golden = [_][]const u8{
     ,
     \\{"v":1,"seq":2,"ts":1795802460000,"ev":{"launched":{"agent":"sabaoth","token_hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","session_id":"0f8fad5b-d9cb-469f-a165-70867728950e","mode":"start"}}}
     ,
-    \\{"v":1,"seq":3,"ts":1795802460000,"ev":{"familiar_spawned":{"id":"sabaoth/tests","archon":"sabaoth","slug":"tests","agent":"agy","level":"high","worktree":false,"cwd":"C:\\work\\app"}}}
+    \\{"v":1,"seq":3,"ts":1795802460000,"ev":{"familiar_spawned":{"id":"sabaoth/tests","archon":"sabaoth","slug":"tests","agent":"custom","worktree":false,"cwd":"C:\\work\\app","harness":"copilot"}}}
     ,
     \\{"v":1,"seq":4,"ts":1795802460000,"ev":{"launched":{"agent":"sabaoth/tests","token_hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","mode":"resume"}}}
     ,
     \\{"v":1,"seq":5,"ts":1795802460000,"ev":{"state_changed":{"agent":"sabaoth","from":"working","to":"asking","cause":"ask_opened"}}}
     ,
-    \\{"v":1,"seq":6,"ts":1795802460000,"ev":{"conversation_bound":{"agent":"sabaoth/tests","conversation_id":"c-123"}}}
+    \\{"v":1,"seq":6,"ts":1795802460000,"ev":{"legacy_noop":{}}}
     ,
     \\{"v":1,"seq":7,"ts":1795802460000,"ev":{"mail_sent":{"from":"sabaoth/tests","to":"sabaoth","text":"line one\nline two 📬","instruction":false}}}
     ,
@@ -65,10 +65,10 @@ fn lines() [golden.len]event.Line {
     return .{
         .{ .v = 1, .seq = 1, .ts = ts, .ev = .{ .archon_summoned = .{ .id = "sabaoth", .name = "Sabaoth", .goal = "ship the login redesign", .cwd = "C:\\work\\app" } } },
         .{ .v = 1, .seq = 2, .ts = ts, .ev = .{ .launched = .{ .agent = "sabaoth", .token_hash = hash, .session_id = "0f8fad5b-d9cb-469f-a165-70867728950e", .mode = .start } } },
-        .{ .v = 1, .seq = 3, .ts = ts, .ev = .{ .familiar_spawned = .{ .id = "sabaoth/tests", .archon = "sabaoth", .slug = "tests", .agent = .agy, .level = .high, .cwd = "C:\\work\\app" } } },
+        .{ .v = 1, .seq = 3, .ts = ts, .ev = .{ .familiar_spawned = .{ .id = "sabaoth/tests", .archon = "sabaoth", .slug = "tests", .agent = .custom, .harness = "copilot", .cwd = "C:\\work\\app" } } },
         .{ .v = 1, .seq = 4, .ts = ts, .ev = .{ .launched = .{ .agent = "sabaoth/tests", .token_hash = hash, .mode = .@"resume" } } },
         .{ .v = 1, .seq = 5, .ts = ts, .ev = .{ .state_changed = .{ .agent = "sabaoth", .from = .working, .to = .asking, .cause = .ask_opened } } },
-        .{ .v = 1, .seq = 6, .ts = ts, .ev = .{ .conversation_bound = .{ .agent = "sabaoth/tests", .conversation_id = "c-123" } } },
+        .{ .v = 1, .seq = 6, .ts = ts, .ev = .{ .legacy_noop = .{} } },
         .{ .v = 1, .seq = 7, .ts = ts, .ev = .{ .mail_sent = .{ .from = "sabaoth/tests", .to = "sabaoth", .text = "line one\nline two 📬" } } },
         .{ .v = 1, .seq = 8, .ts = ts, .ev = .{ .mail_sent = .{ .from = "pleroma", .to = "sabaoth/tests", .text = "hi", .reply_to = 7, .instruction = true } } },
         .{ .v = 1, .seq = 9, .ts = ts, .ev = .{ .mail_read = .{ .agent = "sabaoth", .through = 7 } } },
@@ -235,25 +235,27 @@ test "the new Codex kinds round-trip" {
     }
 }
 
-test "agy archon_summoned encodes and decodes" {
+test "legacy v1 agy and conversation_bound lines decode cleanly for historical replay" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const l: event.Line = .{ .v = 1, .seq = 1, .ts = ts, .ev = .{ .archon_summoned = .{
-        .id = "iao",
-        .name = "Iao",
-        .goal = "neon tree",
-        .cwd = "C:\\work\\app",
-        .agent = .agy,
-        .level = .xhigh,
-    } } };
-    const encoded = try event.encode(a, l);
-    try std.testing.expectEqualStrings(
-        \\{"v":1,"seq":1,"ts":1795802460000,"ev":{"archon_summoned":{"id":"iao","name":"Iao","goal":"neon tree","cwd":"C:\\work\\app","agent":"agy","level":"xhigh"}}}
-    , encoded);
-    const back = try event.decode(a, encoded);
-    try std.testing.expectEqual(@as(?@import("model.zig").AgentKind, .agy), back.ev.archon_summoned.agent);
-    try std.testing.expectEqual(@as(?@import("model.zig").AgyLevel, .xhigh), back.ev.archon_summoned.level);
+    const old_archon =
+        \\{"v":1,"seq":1,"ts":1795802460000,"ev":{"archon_summoned":{"id":"iao","name":"Iao","goal":"legacy","cwd":"C:\\work\\app","agent":"agy","level":"xhigh"}}}
+    ;
+    const dec_archon = try event.decode(a, old_archon);
+    try std.testing.expectEqual(@as(?@import("model.zig").AgentKind, .custom), dec_archon.ev.archon_summoned.agent);
+
+    const old_fam =
+        \\{"v":1,"seq":2,"ts":1795802460000,"ev":{"familiar_spawned":{"id":"iao/old","archon":"iao","slug":"old","agent":"agy","level":"high","worktree":false,"cwd":"C:\\work\\app"}}}
+    ;
+    const dec_fam = try event.decode(a, old_fam);
+    try std.testing.expectEqual(@import("model.zig").AgentKind.custom, dec_fam.ev.familiar_spawned.agent);
+
+    const old_conv =
+        \\{"v":1,"seq":3,"ts":1795802460000,"ev":{"conversation_bound":{"agent":"iao/old","conversation_id":"c-123"}}}
+    ;
+    const dec_conv = try event.decode(a, old_conv);
+    try std.testing.expect(dec_conv.ev == .legacy_noop);
 }
 
 test "verify_finished's output_capped is written only when set" {

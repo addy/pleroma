@@ -9,7 +9,6 @@ const event = @import("event.zig");
 const Allocator = std.mem.Allocator;
 const Role = model.Role;
 const AgentKind = model.AgentKind;
-const AgyLevel = model.AgyLevel;
 const Effort = model.Effort;
 const AgentState = model.AgentState;
 const AskKind = model.AskKind;
@@ -83,11 +82,10 @@ pub const Agent = struct {
     name: []const u8,
     /// A Familiar's Archon id; null for an Archon and for an Aeon.
     archon: ?[]const u8,
-    /// .claude, .agy or .custom.
+    /// .claude or .custom.
     kind: AgentKind,
     /// Configured harness name when kind == .custom (e.g. "copilot").
     harness: ?[]const u8 = null,
-    level: ?AgyLevel = null,
     model: ?[]const u8 = null,
     effort: ?Effort = null,
     worktree: bool = false,
@@ -103,7 +101,6 @@ pub const Agent = struct {
     launched_ms: i64 = 0,
     token_hash: ?TokenHash = null,
     session_id: ?[]const u8 = null,
-    conversation_id: ?[]const u8 = null,
     read_through: u64 = 0,
     long_run_reported: bool = false,
     rex_session: ?[]const u8 = null,
@@ -246,7 +243,6 @@ pub const State = struct {
                     .archon = null,
                     .kind = e.agent orelse .claude,
                     .harness = e.harness,
-                    .level = e.level,
                     .cwd = e.cwd,
                     .goal = e.goal,
                     .state = .working,
@@ -265,7 +261,6 @@ pub const State = struct {
                     .archon = e.archon,
                     .kind = e.agent,
                     .harness = e.harness,
-                    .level = e.level,
                     .model = e.model,
                     .effort = e.effort,
                     .worktree = e.worktree,
@@ -290,7 +285,6 @@ pub const State = struct {
                 a.launched_ms = ts;
                 a.long_run_reported = false;
                 a.launched_billing = a.billing;
-                if (e.mode != .@"resume") a.conversation_id = null;
                 // Every launch gets a new tab: the old one's ids no longer name this agent (P3 call 18).
                 a.rex_session = null;
                 a.rex_window = null;
@@ -306,10 +300,7 @@ pub const State = struct {
                 a.state_since_ms = ts;
                 if (a.aeon) |*r| r.server_slept = e.to == .sleeping and e.cause == .server_stop;
             },
-            .conversation_bound => |e| {
-                const a = self.mut(e.agent) orelse return error.UnknownAgent;
-                a.conversation_id = try self.dupe(e.conversation_id);
-            },
+            .legacy_noop => {},
             .mail_sent => |e| {
                 if (!self.by_id.contains(e.to)) return error.UnknownAgent;
                 if (!self.by_id.contains(e.from) and !std.mem.eql(u8, e.from, model.system_sender)) return error.UnknownAgent;

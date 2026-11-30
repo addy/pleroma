@@ -1,25 +1,18 @@
-//! Generators for the files that wire Claude Code and agy to Pleroma: Claude's
-//! settings and MCP config, and agy's plugin. All JSON is built with
-//! std.json.Stringify so a path with a backslash is escaped correctly. No file
-//! carries a token: identity reaches the agent through its environment.
+//! Generators for the files that wire Claude Code and custom harnesses to Pleroma:
+//! Claude's settings and MCP config, plus inline MCP JSON for custom harnesses. All JSON
+//! is built with std.json.Stringify so a path with a backslash is escaped correctly. No
+//! file carries a token: identity reaches the agent through its environment.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const model = @import("../core/model.zig");
-const mcp = @import("../client/mcp.zig");
 
 const Allocator = std.mem.Allocator;
 const Stringify = std.json.Stringify;
 
-pub const plugin_name = "pleroma";
 pub const server_name = "pleroma";
-pub const plugin_version = "0.1.0";
-/// The one --settings element an agy Familiar gets (A6).
-pub const agy_settings_arg = "{\"permissions\":{\"allow\":[\"mcp(pleroma_pleroma/*)\"]}}";
 
 pub const Shell = enum { bash, cmd };
-pub const agy_shell: Shell = if (builtin.os.tag == .windows) .cmd else .bash;
-pub const File = struct { name: []const u8, bytes: []const u8 };
 
 /// "\"<exe>\" <args joined by spaces>"; bash gets forward slashes. error.UnsafePath when exe
 /// is empty or has a double quote, '%', '$', a backtick, a byte below 0x20, or 0x7f.
@@ -153,8 +146,8 @@ fn claudeSettingsFull(arena: Allocator, role: model.Role, exe: []const u8, share
     return j.done();
 }
 
-/// {"mcpServers":{"pleroma":{"command":exe,"args":["mcp"][,"tools":{name:{"eager":true}}]}}}
-fn mcpConfig(arena: Allocator, exe: []const u8, with_tools: bool) ![]const u8 {
+/// {"mcpServers":{"pleroma":{"command":exe,"args":["mcp"]}}}
+pub fn claudeMcp(arena: Allocator, exe: []const u8) ![]const u8 {
     var j: Json = undefined;
     Json.init(arena, &j);
     const s = &j.s;
@@ -168,26 +161,10 @@ fn mcpConfig(arena: Allocator, exe: []const u8, with_tools: bool) ![]const u8 {
     try s.beginArray();
     try s.write("mcp");
     try s.endArray();
-    if (with_tools) {
-        try s.objectField("tools");
-        try s.beginObject();
-        for (mcp.tool_names) |n| {
-            try s.objectField(n);
-            try s.beginObject();
-            try s.objectField("eager");
-            try s.write(true);
-            try s.endObject();
-        }
-        try s.endObject();
-    }
     try s.endObject();
     try s.endObject();
     try s.endObject();
     return j.done();
-}
-
-pub fn claudeMcp(arena: Allocator, exe: []const u8) ![]const u8 {
-    return mcpConfig(arena, exe, false);
 }
 
 /// Inline JSON for custom harnesses such as Copilot CLI (`--additional-mcp-config`):
@@ -215,52 +192,4 @@ pub fn mcpInlineJson(arena: Allocator, exe: []const u8) ![]const u8 {
     try s.endObject();
     try s.endObject();
     return j.done();
-}
-
-fn agyEvent(arena: Allocator, s: *Stringify, exe: []const u8, event: []const u8, wire: []const u8, nested: bool) !void {
-    const cmd = try hookCommand(arena, agy_shell, exe, &.{ "hook", "agy", wire });
-    try s.objectField(event);
-    try s.beginArray();
-    if (nested) {
-        try s.beginObject();
-        try field(s, "matcher", "*");
-        try s.objectField("hooks");
-        try s.beginArray();
-        try handler(s, cmd, 30);
-        try s.endArray();
-        try s.endObject();
-    } else try handler(s, cmd, 30);
-    try s.endArray();
-}
-
-/// plugin.json, hooks.json, mcp_config.json, .gitignore, in that order.
-pub fn agyPluginFiles(arena: Allocator, exe: []const u8) ![]const File {
-    var pj: Json = undefined;
-    Json.init(arena, &pj);
-    try pj.s.beginObject();
-    try field(&pj.s, "name", plugin_name);
-    try field(&pj.s, "version", plugin_version);
-    try pj.s.endObject();
-
-    var hj: Json = undefined;
-    Json.init(arena, &hj);
-    const s = &hj.s;
-    try s.beginObject();
-    try s.objectField(plugin_name);
-    try s.beginObject();
-    try agyEvent(arena, s, exe, "SessionStart", "session-start", false);
-    try agyEvent(arena, s, exe, "PreInvocation", "pre-invocation", false);
-    try agyEvent(arena, s, exe, "PostInvocation", "post-invocation", false);
-    try agyEvent(arena, s, exe, "Stop", "stop", false);
-    try agyEvent(arena, s, exe, "PreToolUse", "pre-tool", true);
-    try agyEvent(arena, s, exe, "PostToolUse", "post-tool", true);
-    try s.endObject();
-    try s.endObject();
-
-    const files = try arena.alloc(File, 4);
-    files[0] = .{ .name = "plugin.json", .bytes = pj.done() };
-    files[1] = .{ .name = "hooks.json", .bytes = hj.done() };
-    files[2] = .{ .name = "mcp_config.json", .bytes = try mcpConfig(arena, exe, true) };
-    files[3] = .{ .name = ".gitignore", .bytes = "*\n" };
-    return files;
 }

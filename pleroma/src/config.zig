@@ -18,7 +18,6 @@ const Stringify = std.json.Stringify;
 const Value = std.json.Value;
 
 pub const file_name = "config.json";
-pub const default_agy_model_prefix = "gemini-4-neon";
 pub const default_custom_glyph = "◈";
 
 const max_config_bytes = 1 << 20;
@@ -65,8 +64,6 @@ pub const Config = struct {
     archon_skill: ?[]const u8 = null,
     rex: ?[]const u8 = null,
     claude: ?[]const u8 = null,
-    agy: ?[]const u8 = null,
-    agy_model_prefix: ?[]const u8 = null,
     harnesses: []const HarnessSpec = &.{},
     ui: ?UiConfig = null,
     /// Unknown top-level JSON keys preserved verbatim across load/save round-trips.
@@ -125,14 +122,6 @@ pub const presets = [_]HarnessSpec{
         .description = "OpenCode CLI",
         .preset = "opencode",
     },
-    .{
-        .name = "gemini",
-        .command = &.{ "gemini", "-i", "{prompt}" },
-        .model_flag = "--model",
-        .glyph = "✧",
-        .description = "Google Gemini CLI",
-        .preset = "gemini",
-    },
 };
 
 pub fn findPreset(name: []const u8) ?HarnessSpec {
@@ -150,12 +139,12 @@ pub fn findHarness(cfg: Config, name: []const u8) ?HarnessSpec {
 }
 
 pub fn isBuiltin(name: []const u8) bool {
-    return std.mem.eql(u8, name, "claude") or std.mem.eql(u8, name, "agy");
+    return std.mem.eql(u8, name, "claude");
 }
 
 pub const NameError = model.SlugError;
 
-/// Validates a custom/preset harness slug: valid slug, and not "claude", "agy" or "custom".
+/// Validates a custom/preset harness slug: valid slug, and not "claude" or "custom".
 pub fn validateHarnessName(name: []const u8) NameError!void {
     try model.validateSlug(name);
     if (isBuiltin(name) or std.mem.eql(u8, name, "custom")) return error.Reserved;
@@ -173,12 +162,6 @@ pub fn resolveDefaultAgent(env: *const Map, cfg: Config) []const u8 {
     if (nonEmpty(env, "PLEROMA_DEFAULT_AGENT")) |s| return s;
     if (cfg.default_agent) |s| if (s.len > 0) return s;
     return "claude";
-}
-
-pub fn resolveAgyModelPrefix(env: *const Map, cfg: Config) []const u8 {
-    if (nonEmpty(env, "PLEROMA_AGY_MODEL_PREFIX")) |s| return s;
-    if (cfg.agy_model_prefix) |s| if (s.len > 0) return s;
-    return default_agy_model_prefix;
 }
 
 /// Resolves the effective UI configuration with precedence:
@@ -264,10 +247,6 @@ pub fn parse(arena: Allocator, bytes: []const u8) ParseError!Config {
             cfg.rex = try optNonEmptyStr(arena, val);
         } else if (std.mem.eql(u8, key, "claude")) {
             cfg.claude = try optNonEmptyStr(arena, val);
-        } else if (std.mem.eql(u8, key, "agy")) {
-            cfg.agy = try optNonEmptyStr(arena, val);
-        } else if (std.mem.eql(u8, key, "agy_model_prefix")) {
-            cfg.agy_model_prefix = try optNonEmptyStr(arena, val);
         } else if (std.mem.eql(u8, key, "harnesses")) {
             if (val == .null) continue;
             if (val != .object) return error.InvalidConfig;
@@ -497,14 +476,6 @@ pub fn formatJson(arena: Allocator, cfg: Config) ![]const u8 {
         try s.objectField("claude");
         try s.write(v);
     };
-    if (cfg.agy) |v| if (v.len > 0) {
-        try s.objectField("agy");
-        try s.write(v);
-    };
-    if (cfg.agy_model_prefix) |v| if (v.len > 0) {
-        try s.objectField("agy_model_prefix");
-        try s.write(v);
-    };
     if (cfg.harnesses.len > 0) {
         try s.objectField("harnesses");
         try s.beginObject();
@@ -695,7 +666,7 @@ pub fn addPresetOrCustom(arena: Allocator, cfg: *Config, opts: AddOptions) Mutat
 }
 
 /// Removes a configured harness. Returns true if it existed and was removed.
-/// Refuses to remove builtin harnesses (`claude`, `agy`).
+/// Refuses to remove builtin harness (`claude`).
 pub fn removeHarness(arena: Allocator, cfg: *Config, name: []const u8) MutateError!bool {
     if (isBuiltin(name)) return error.BuiltinHarness;
     var list: std.ArrayList(HarnessSpec) = .empty;
@@ -716,7 +687,7 @@ pub fn removeHarness(arena: Allocator, cfg: *Config, name: []const u8) MutateErr
     return removed;
 }
 
-/// Sets `default_agent` to `"claude"`, `"agy"`, or any currently enabled harness.
+/// Sets `default_agent` to `"claude"` or any currently enabled harness.
 pub fn setDefaultAgent(arena: Allocator, cfg: *Config, name: []const u8) MutateError!void {
     if (!isBuiltin(name) and findHarness(cfg.*, name) == null) return error.UnknownHarness;
     cfg.default_agent = try arena.dupe(u8, name);
@@ -986,7 +957,7 @@ pub const HarnessesView = struct {
 };
 
 /// Builds the canonical harnesses list shared by `GET/POST /v1/harnesses` and `pleroma harness list`:
-/// `claude`, `agy`, the 4 built-in presets (`copilot`, `codex`, `opencode`, `gemini`),
+/// `claude`, the 3 built-in presets (`copilot`, `codex`, `opencode`),
 /// plus any user-added custom harnesses.
 pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Config) !HarnessesView {
     var list: std.ArrayList(HarnessInfo) = .empty;
@@ -1002,19 +973,6 @@ pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Co
         .glyph = "",
         .description = "Claude Code (native hooks & MCP)",
         .command = &.{"claude"},
-    });
-
-    const agy_exe = paths.agyPath(arena, io, env, cfg.agy) catch null;
-    const agy_avail = if (agy_exe) |p| paths.isExecutableFile(io, p) else false;
-    try list.append(arena, .{
-        .name = "agy",
-        .builtin = true,
-        .preset = false,
-        .enabled = true,
-        .available = agy_avail,
-        .glyph = "✦",
-        .description = "Antigravity CLI (native plugin & MCP)",
-        .command = &.{"agy"},
     });
 
     for (presets) |p| {
@@ -1055,7 +1013,7 @@ pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Co
     };
 }
 
-/// Resolves display glyph for an agent when `kind == .custom`; null for `.claude` and `.agy`.
+/// Resolves display glyph for an agent when `kind == .custom`; null for `.claude`.
 pub fn glyphForCustom(cfg: Config, harness_name: ?[]const u8) ?[]const u8 {
     const name = harness_name orelse return default_custom_glyph;
     if (findHarness(cfg, name)) |spec| {

@@ -48,7 +48,7 @@ async function close(t: Setup) {
   });
 }
 const lines = (f: string) => f.split("\n");
-const C = engineIcon("claude").glyph, A = engineIcon("agy").glyph;
+const C = engineIcon("claude").glyph;
 const live = linkIcon("live").glyph, down = linkIcon("down").glyph;
 /** The cell column of needle in line: icons outside the BMP count 2 in indexOf but take 1 cell. */
 const colOf = (line: string, needle: string) => Bun.stringWidth(line.slice(0, line.indexOf(needle)));
@@ -59,7 +59,7 @@ test("the sketch at 120x30", async () => {
   const f = t.captureCharFrame();
   for (const s of [
     "PLEROMA", "3 archons · 4 familiars · 1 ask", `${live} live`, "ASKS", "Which auth provider: Clerk or Auth.js?",
-    `${C} Sabaoth`, `├ ${C} fix-auth`, `└ ${A} tests`, `${stateIcon("asking").glyph} asking`, `${mark.goal.glyph} ship the login redesign`, `${C} SABAOTH`, `${codexIcon("decision")!.glyph} decision`, "12:01", "keep existing session", "[s]ummon",
+    `${C} Sabaoth`, `├ ${C} fix-auth`, `└ ${C} tests`, `${stateIcon("asking").glyph} asking`, `${mark.goal.glyph} ship the login redesign`, `${C} SABAOTH`, `${codexIcon("decision")!.glyph} decision`, "12:01", "keep existing session", "[s]ummon",
   ]) expect(f).toContain(s);
   expect(rowOf(f, "ARCHONS")).toBe(rowOf(f, "SABAOTH"));
   expect(f).toMatchSnapshot();
@@ -180,9 +180,9 @@ test("a click selects", async () => {
   let got: Selection | null = null;
   const t = await draw(props(sketchState(), { onSelect: (s) => (got = s) }), 120, 30);
   const f = t.captureCharFrame();
-  const y = rowOf(f, `${A} tests`);
+  const y = rowOf(f, `${C} tests`);
   const line = lines(f)[y]!;
-  const x = colOf(line, `${A} tests`) + 2;
+  const x = colOf(line, `${C} tests`) + 2;
   await act(async () => {
     await t.mockMouse.click(x, y);
     await t.renderOnce();
@@ -275,7 +275,7 @@ test("wide ask rows lead with the logo and the kind icon", async () => {
   f = t.captureCharFrame();
   line = lines(f)[rowOf(f, "approve Bash")]!;
   expect(line).toContain(`${askIcon("stuck").glyph} stuck`);
-  expect(line).toContain(`${A} Ailoaios`);
+  expect(line).toContain(`${C} Ailoaios`);
   await close(t);
 });
 
@@ -308,7 +308,7 @@ test("boxes are rounded and titled", async () => {
 test("the detail box counts the finished", async () => {
   const t = await draw(props(phoneState(), {}, "ailoaios"), 120, 30);
   const f = t.captureCharFrame();
-  expect(f).toContain(`${A} AILOAIOS`);
+  expect(f).toContain(`${C} AILOAIOS`);
   // Once in the Archon list, once in the detail box.
   expect(f.split(`${mark.finished.glyph} 1 finished`).length - 1).toBe(2);
   await close(t);
@@ -542,7 +542,7 @@ test("kamea view at 120x30 from contract K fixture", async () => {
     "SABAOTH · KAMEA", `${C} SABAOTH · KAMEA`, "saturn 3×3 · magic 15 · r90 · cast (os_fallback)",
     "‹5›", "(2)", "████", "cols", "harmonic", "magic line: row 2",
     "Ship the smallest slice that proves the idea.", "Stop polishing what nobody reads.",
-    "sigil", "attractor", "void", "archon", "claude", "agy",
+    "sigil", "attractor", "void", "archon", "claude", "custom",
   ]) expect(f).toContain(s);
   expect(f).not.toContain("keep existing session");
 
@@ -551,7 +551,7 @@ test("kamea view at 120x30 from contract K fixture", async () => {
   const l0 = lines(f)[r0]!;
   expect(JSON.stringify(spanAt(t, colOf(l0, "8"), r0)?.fg)).toBe(JSON.stringify(RGBA.fromHex(kameaPalette.gold)));
   expect(JSON.stringify(spanAt(t, colOf(l0, "3•") + 1, r0)?.fg)).toBe(JSON.stringify(RGBA.fromHex(kameaPalette.ember)));
-  expect(JSON.stringify(spanAt(t, colOf(l0, "4•") + 1, r0)?.fg)).toBe(JSON.stringify(RGBA.fromHex(kameaPalette.starlight)));
+  expect(JSON.stringify(spanAt(t, colOf(l0, "4•") + 1, r0)?.fg)).toBe(JSON.stringify(RGBA.fromHex(kameaPalette.amethyst)));
 
   const r1 = rowOf(f, "‹5›");
   const l1 = lines(f)[r1]!;
@@ -641,7 +641,7 @@ test("harnesses overlay renders rows, statuses, default tag, and handles row cli
         error: null,
         defaultAgent: hv.default_agent,
         harnesses: hv.harnesses,
-        selected: 2,
+        selected: 1,
       },
       onHarnessClick: (i) => { clicked = i; },
     }),
@@ -660,7 +660,7 @@ test("harnesses overlay renders rows, statuses, default tag, and handles row cli
     await t.mockMouse.click(x, y);
     await t.renderOnce();
   });
-  expect(clicked).toBe(2);
+  expect(clicked).toBe(1);
   await close(t);
 });
 
@@ -797,7 +797,6 @@ test("Horos's review line shows inside the AEONS box, with his logo and state ic
   expect(l).toContain("reviewing sabaoth/fix-auth · round 2 · 1 queued");
   expect(l).toContain(`${C} ✧ Horos`);
   expect(l).toContain(`${stateIcon("working").glyph} working`);
-  expect(l).not.toContain("✦");
   await close(t);
 });
 

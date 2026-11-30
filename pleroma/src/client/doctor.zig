@@ -3,8 +3,8 @@
 //!
 //!   pleroma doctor [--cwd D] [--data D] [--json]
 //!
-//! Exit 1 when any check fails, else 0. Read only: Rex's config.ini, ~/.claude.json, the skills
-//! folder and agy's settings.json are read, never written.
+//! Exit 1 when any check fails, else 0. Read only: Rex's config.ini, ~/.claude.json, and the skills
+//! folder are read, never written.
 
 const std = @import("std");
 const platform = @import("../platform.zig");
@@ -41,7 +41,6 @@ pub const Inputs = struct {
     cwd: []const u8,
     rex: []const u8,
     claude: []const u8,
-    agy: []const u8,
     git: []const u8,
     /// The data folder serve is asked about, absolute; never created.
     data: []const u8,
@@ -170,11 +169,9 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
         .failed => |why| try list.append(arena, .{ .name = "rex", .status = .fail, .detail = try std.fmt.allocPrint(arena, "rex {s} ({s})", .{ why, in.rex }) }),
     }
 
-    // Probe all agent harnesses (claude, agy, and any configured custom harnesses).
+    // Probe all agent harnesses (claude and any configured custom harnesses).
     const claude_res = try runOne(arena, in.runner, &.{ in.claude, "--version" });
-    const agy_res = try runOne(arena, in.runner, &.{ in.agy, "--version" });
     const claude_ok = claude_res == .ok;
-    const agy_ok = agy_res == .ok;
 
     const CustomProbe = struct { name: []const u8, exe: []const u8, found: ?[]const u8 };
     var custom_probes: std.ArrayList(CustomProbe) = .empty;
@@ -186,7 +183,7 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
         try custom_probes.append(arena, .{ .name = h.name, .exe = exe, .found = found });
     }
 
-    const any_agent = claude_ok or agy_ok or any_custom_ok;
+    const any_agent = claude_ok or any_custom_ok;
 
     // claude
     switch (claude_res) {
@@ -196,17 +193,6 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
                 try list.append(arena, .{ .name = "claude", .status = .ok, .detail = "not installed — optional" });
             } else {
                 try list.append(arena, .{ .name = "claude", .status = .warn, .detail = try std.fmt.allocPrint(arena, "claude {s} ({s})", .{ why, in.claude }) });
-            }
-        },
-    }
-    // agy
-    switch (agy_res) {
-        .ok => |out| try list.append(arena, .{ .name = "agy", .status = .ok, .detail = firstLine(out) }),
-        .failed => |why| {
-            if (any_agent) {
-                try list.append(arena, .{ .name = "agy", .status = .ok, .detail = "not installed — optional" });
-            } else {
-                try list.append(arena, .{ .name = "agy", .status = .warn, .detail = try std.fmt.allocPrint(arena, "agy {s} ({s})", .{ why, in.agy }) });
             }
         },
     }
@@ -224,7 +210,7 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
         try list.append(arena, .{
             .name = "agents",
             .status = .fail,
-            .detail = "install Claude Code, agy, or add a harness (e.g. pleroma harness add copilot)",
+            .detail = "install Claude Code or add a harness (e.g. pleroma harness add copilot)",
         });
     }
 
@@ -257,18 +243,6 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
             .failed => try list.append(arena, .{ .name = t[0], .status = .warn, .detail = "not on PATH (only needed to build Pleroma)" }),
         }
     }
-    // agy plugin (skipped when agy isn't installed)
-    if (agy_ok) {
-        const listed = switch (try runOne(arena, in.runner, &.{ in.agy, "plugin", "list", "--json" })) {
-            .ok => |out| trust.pluginListed(arena, out, "pleroma"),
-            .failed => false,
-        };
-        if (listed) {
-            try list.append(arena, .{ .name = "agy plugin", .status = .ok, .detail = "pleroma is installed" });
-        } else {
-            try list.append(arena, .{ .name = "agy plugin", .status = .warn, .detail = "agy spawns are refused until you run pleroma agy-plugin --install" });
-        }
-    }
 
     // claude trust (skipped when claude isn't installed)
     const claude_json = readJson(arena, homes.claude_json);
@@ -278,16 +252,6 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
             try list.append(arena, .{ .name = "claude trust", .status = .ok, .detail = in.cwd });
         } else {
             try list.append(arena, .{ .name = "claude trust", .status = .warn, .detail = try std.fmt.allocPrint(arena, "Claude doesn't trust {s}: summons and Claude spawns there are refused until you open claude there once and accept", .{in.cwd}) });
-        }
-    }
-
-    // agy trust (skipped when agy isn't installed)
-    if (agy_ok) {
-        const agy_trusted = if (readJson(arena, homes.agy_settings)) |v| trust.agyTrusted(v, in.cwd) else false;
-        if (agy_trusted) {
-            try list.append(arena, .{ .name = "agy trust", .status = .ok, .detail = in.cwd });
-        } else {
-            try list.append(arena, .{ .name = "agy trust", .status = .warn, .detail = try std.fmt.allocPrint(arena, "agy doesn't trust {s}: agy spawns there are refused until you trust it in agy", .{in.cwd}) });
         }
     }
 
@@ -504,7 +468,6 @@ pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
         .cwd = cwd,
         .rex = try paths.rexPathWith(arena, io, env, cfg.rex),
         .claude = exes.claude,
-        .agy = exes.agy,
         .git = exes.git,
         .data = data,
         .serve_answers = up.serveAnswers(gpa, data),

@@ -245,11 +245,11 @@ pub const TestServer = struct {
         self.hub.drain();
     }
 
-    /// Sabaoth with fix-auth (claude, working) and tests (agy).
+    /// Sabaoth with fix-auth (claude, working) and tests (claude).
     pub fn world(self: *TestServer) !void {
         try self.ok(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "ship the login redesign", .cwd = "C:\\w" } });
         try self.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "fix-auth", .agent = .claude } });
-        try self.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "tests", .agent = .agy } });
+        try self.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "tests", .agent = .claude } });
         try self.ok(.system, .{ .program_status = .{ .agent = "sabaoth/fix-auth", .status = .{ .state = .working } } });
     }
 

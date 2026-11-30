@@ -300,7 +300,7 @@ test "agent ids that aren't ids are refused" {
     const bad = [_][]const u8{ "..\\server", "../server", "a/../b", "a//b", "/a", "a/", "A", "a\\b", "", "a/b/c" };
     for (bad) |id| {
         try testing.expectError(error.InvalidAgentId, store_mod.launchFileName(arena, id));
-        try testing.expectError(error.InvalidAgentId, s.writeLaunch(arena, .{ .agent = id, .token = "t", .role = .familiar, .kind = .agy }));
+        try testing.expectError(error.InvalidAgentId, s.writeLaunch(arena, .{ .agent = id, .token = "t", .role = .familiar, .kind = .claude }));
         try testing.expectError(error.InvalidAgentId, store_mod.takeLaunch(arena, io, t.root, id));
     }
     try testing.expectEqualStrings(before, try t.read(arena, "server.json"));

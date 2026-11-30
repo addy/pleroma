@@ -6,12 +6,11 @@ const event = @import("../core/event.zig");
 const state_mod = @import("../core/state.zig");
 const routing = @import("../core/routing.zig");
 const hooks = @import("hooks.zig");
-const roles = @import("../agents/roles.zig");
 const State = state_mod.State;
 
 const t0: i64 = 1795802460000;
 
-/// Sabaoth with fix-auth (claude) and tests (agy), built through core.handle.
+/// Sabaoth with fix-auth and tests (claude), built through core.handle.
 const World = struct {
     st: State,
     prng: std.Random.DefaultPrng,
@@ -21,7 +20,7 @@ const World = struct {
         w.* = .{ .st = State.init(testing.allocator), .prng = .init(42), .arena_state = .init(testing.allocator) };
         try w.ok(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "ship it", .cwd = "C:\\w" } });
         try w.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "fix-auth", .agent = .claude, .cwd = "C:\\wt\\fix-auth", .verify = "v" } });
-        try w.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "tests", .agent = .agy, .cwd = "C:\\wt\\tests", .verify = "v" } });
+        try w.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "tests", .agent = .claude, .cwd = "C:\\wt\\tests", .verify = "v" } });
         try w.ok(.system, .{ .program_status = .{ .agent = "sabaoth/fix-auth", .status = .{ .state = .working } } });
         try w.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = .{ .state = .working } } });
     }
@@ -66,15 +65,11 @@ test "parseEvent knows each kind's events" {
     try testing.expectEqual(@as(?hooks.Event, .post_tool), hooks.parseEvent(.claude, "post-tool"));
     try testing.expectEqual(@as(?hooks.Event, .prompt), hooks.parseEvent(.claude, "prompt"));
     try testing.expectEqual(@as(?hooks.Event, null), hooks.parseEvent(.claude, "pre-invocation"));
-    try testing.expectEqual(@as(?hooks.Event, .session_start), hooks.parseEvent(.agy, "session-start"));
-    try testing.expectEqual(@as(?hooks.Event, null), hooks.parseEvent(.agy, "prompt"));
-    try testing.expectEqual(@as(?hooks.Event, null), hooks.parseEvent(.agy, "nope"));
+    try testing.expectEqual(@as(?hooks.Event, null), hooks.parseEvent(.claude, "nope"));
 }
 
 test "inert outputs" {
     for ([_]hooks.Event{ .pre_tool, .post_tool, .stop, .prompt }) |e| try testing.expectEqualStrings("", hooks.inertOutput(.claude, e));
-    try testing.expectEqualStrings("", hooks.inertOutput(.agy, .pre_tool));
-    for ([_]hooks.Event{ .post_tool, .stop, .pre_invocation, .post_invocation, .session_start }) |e| try testing.expectEqualStrings("{}", hooks.inertOutput(.agy, e));
 }
 
 test "post-tool announces new mail once" {
@@ -143,25 +138,6 @@ test "stop blocks at most twice while mail is unread" {
     try testing.expectEqualStrings("", asking.output);
 }
 
-test "agy stop continues twice, even with invocations between" {
-    var w: World = undefined;
-    try w.init();
-    defer w.deinit();
-    try w.mailTo(.{ .agent = "sabaoth" }, "tests", "one");
-    const want = "{\"decision\":\"continue\",\"reason\":\"📬 You have 1 unread message from Sabaoth. Call pleroma_inbox before you stop.\"}";
-    var mem: hooks.Memory = .{};
-    const s1 = try w.decide("sabaoth/tests", mem, .agy, .stop, "{}");
-    try testing.expectEqualStrings(want, s1.output);
-    mem = s1.memory;
-    mem = (try w.decide("sabaoth/tests", mem, .agy, .pre_invocation, "{}")).memory;
-    const s2 = try w.decide("sabaoth/tests", mem, .agy, .stop, "{}");
-    try testing.expectEqualStrings(want, s2.output);
-    mem = s2.memory;
-    mem = (try w.decide("sabaoth/tests", mem, .agy, .pre_invocation, "{}")).memory;
-    const s3 = try w.decide("sabaoth/tests", mem, .agy, .stop, "{}");
-    try testing.expectEqualStrings("{}", s3.output);
-}
-
 test "a typed prompt clears the Archon's ask" {
     var w: World = undefined;
     try w.init();
@@ -209,51 +185,13 @@ test "the picker returning clears the Archon's ask" {
     try testing.expectEqual(model.AgentState.working, d.commands[0].set_state.state);
 }
 
-test "agy binds its conversation" {
-    var w: World = undefined;
-    try w.init();
-    defer w.deinit();
-    const d = try w.decide("sabaoth/tests", .{}, .agy, .post_tool, "{\"conversationId\":\"c-1\"}");
-    try testing.expectEqualStrings("{}", d.output);
-    try testing.expectEqual(@as(usize, 1), d.commands.len);
-    try testing.expectEqualStrings("c-1", d.commands[0].bind_conversation.conversation_id);
-    try w.ok(.{ .agent = "sabaoth/tests" }, d.commands[0]);
-    const bound = try w.decide("sabaoth/tests", .{}, .agy, .post_tool, "{\"conversationId\":\"c-1\"}");
-    try testing.expectEqual(@as(usize, 0), bound.commands.len);
-}
-
-test "an agy conversation mismatch gets the inert output" {
-    var w: World = undefined;
-    try w.init();
-    defer w.deinit();
-    try w.ok(.{ .agent = "sabaoth/tests" }, .{ .bind_conversation = .{ .conversation_id = "c-1" } });
-    try w.mailTo(.{ .agent = "sabaoth" }, "tests", "one");
-    const d = try w.decide("sabaoth/tests", .{}, .agy, .pre_invocation, "{\"conversationId\":\"c-2\"}");
-    try testing.expectEqualStrings("{}", d.output);
-    try testing.expectEqual(@as(usize, 0), d.commands.len);
-    const pre = try w.decide("sabaoth/tests", .{}, .agy, .pre_tool, "{\"conversationId\":\"c-2\"}");
-    try testing.expectEqualStrings("", pre.output);
-}
-
-test "agy pre-invocation injects the notice" {
-    var w: World = undefined;
-    try w.init();
-    defer w.deinit();
-    try w.mailTo(.{ .agent = "sabaoth" }, "tests", "one");
-    const d = try w.decide("sabaoth/tests", .{}, .agy, .pre_invocation, "{}");
-    try testing.expectEqualStrings("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"📬 1 new message from Sabaoth. Call pleroma_inbox.\"}}]}", d.output);
-    const quiet = try w.decide("sabaoth/tests", d.memory, .agy, .pre_invocation, "{}");
-    try testing.expectEqualStrings("{}", quiet.output);
-}
-
 test "malformed input never fails" {
     var w: World = undefined;
     try w.init();
     defer w.deinit();
-    const inputs = [_][]const u8{ "42", "null", "{}", "{\"tool_name\":7,\"tool_input\":\"x\",\"stop_hook_active\":\"yes\",\"conversationId\":5,\"prompt\":[]}", "{\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"options\":[{\"label\":3}]}]}}" };
+    const inputs = [_][]const u8{ "42", "null", "{}", "{\"tool_name\":7,\"tool_input\":\"x\",\"stop_hook_active\":\"yes\",\"prompt\":[]}", "{\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"options\":[{\"label\":3}]}]}}" };
     for (inputs) |in| {
         for ([_]hooks.Event{ .pre_tool, .post_tool, .stop, .prompt }) |e| _ = try w.decide("sabaoth", .{}, .claude, e, in);
-        for ([_]hooks.Event{ .pre_tool, .post_tool, .stop, .pre_invocation, .post_invocation, .session_start }) |e| _ = try w.decide("sabaoth/tests", .{}, .agy, e, in);
     }
 }
 
@@ -266,33 +204,6 @@ test "mailNotice names counts and senders" {
     try w.mailTo(.{ .agent = "sabaoth/fix-auth" }, "archon", "two");
     try w.ok(.system, .{ .gone = .{ .agent = "sabaoth/tests" } }); // pleroma mails Sabaoth that tests is lost
     try testing.expectEqualStrings("📬 3 new messages from fix-auth, Pleroma. Call pleroma_inbox.", try hooks.mailNotice(w.a(), &w.st, try w.st.unread(w.a(), "sabaoth")));
-}
-
-test "agy session start injects the role" {
-    var w: World = undefined;
-    try w.init();
-    defer w.deinit();
-    const d = try w.decide("sabaoth/tests", .{}, .agy, .session_start, "{}");
-    const Out = struct { injectSteps: []const struct { systemMessage: struct { systemMessage: []const u8 } } };
-    const parsed = try std.json.parseFromSliceLeaky(Out, w.a(), d.output, .{});
-    try testing.expectEqual(@as(usize, 1), parsed.injectSteps.len);
-    const msg = parsed.injectSteps[0].systemMessage.systemMessage;
-    try testing.expect(std.mem.startsWith(u8, msg, roles.familiar));
-    try testing.expect(std.mem.endsWith(u8, msg, "\n\nYour Archon is Sabaoth."));
-    // A Claude Archon gets nothing from an agy session-start hook.
-    const arch = try w.decide("sabaoth", .{}, .agy, .session_start, "{}");
-    try testing.expectEqualStrings("{}", arch.output);
-
-    // An agy Archon gets the Archon role and concise output style.
-    try w.ok(.user, .{ .summon = .{ .name = "Iao", .goal = "neon", .cwd = "C:\\w", .agent = .agy, .level = .xhigh } });
-    const agy_arch = try w.decide("iao", .{}, .agy, .session_start, "{}");
-    const parsed_arch = try std.json.parseFromSliceLeaky(Out, w.a(), agy_arch.output, .{});
-    try testing.expectEqual(@as(usize, 1), parsed_arch.injectSteps.len);
-    const arch_msg = parsed_arch.injectSteps[0].systemMessage.systemMessage;
-    try testing.expect(std.mem.startsWith(u8, arch_msg, roles.archon));
-    try testing.expect(std.mem.find(u8, arch_msg, "You are Archon Iao.") != null);
-    try testing.expect(std.mem.find(u8, arch_msg, "## Output style\n") != null);
-    try testing.expect(std.mem.find(u8, arch_msg, "ADHD") == null);
 }
 
 test "claude has no session start" {
@@ -311,12 +222,6 @@ test "a Familiar in review is never held at stop and hears no mail notice" {
     const post = try w.decide("sabaoth/fix-auth", .{}, .claude, .post_tool, "{\"tool_name\":\"Bash\"}");
     try testing.expectEqualStrings("", post.output);
     try testing.expectEqual(@as(u64, 0), post.memory.announced_through);
-    try w.mailTo(.{ .agent = "sabaoth" }, "tests", "two");
-    try w.st.apply(.{ .v = event.format_version, .seq = w.st.nextSeq(), .ts = t0, .ev = .{ .state_changed = .{ .agent = "sabaoth/tests", .from = .working, .to = .in_review, .cause = .submit } } });
-    const pre = try w.decide("sabaoth/tests", .{}, .agy, .pre_invocation, "{}");
-    try testing.expectEqualStrings("{}", pre.output);
-    const astop = try w.decide("sabaoth/tests", .{}, .agy, .stop, "{}");
-    try testing.expectEqualStrings("{}", astop.output);
 }
 
 test "AskUserQuestion is denied for an Aeon" {

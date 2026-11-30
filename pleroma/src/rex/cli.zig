@@ -6,13 +6,20 @@ const run = @import("run.zig");
 const log = @import("../log.zig");
 const model = @import("../core/model.zig");
 const rx = @import("rex.zig");
+const rt = @import("../rt.zig");
 
 const Allocator = std.mem.Allocator;
+
+/// Pause between typing a line and its Enter. Claude Code detects a paste by input timing, so the
+/// Enter must arrive as its own keystroke, not inside the burst. Not verified live.
+pub const submit_pause_ms: u32 = 200;
 
 pub const RexCli = struct {
     runner: run.Runner,
     rex_path: []const u8,
     log: log.Log = .{},
+    /// Tests set 0 to skip the wait.
+    submit_pause_ms: u32 = submit_pause_ms,
 
     pub fn rex(self: *RexCli) rx.Rex {
         return .{ .ctx = self, .vtable = &vtable };
@@ -156,10 +163,17 @@ pub const RexCli = struct {
 
     // --- blocks
 
+    /// Types the text in one write, then Enter in a second, so a long line is not taken as a paste
+    /// that swallows the Enter. If the Enter write fails the text is already typed: the sink may
+    /// retype the line (attemptLines) or count the nudge as possibly typed.
     fn typeLine(ctx: ?*anyopaque, arena: Allocator, session: []const u8, block: []const u8, text: []const u8) anyerror!void {
-        const line = try std.fmt.allocPrint(arena, "{s}\r", .{text});
-        const body = try std.json.Stringify.valueAlloc(arena, .{ .data = line }, .{});
-        _ = try from(ctx).call(arena, &.{ "block", "call", "-s", session, "-b", block, "write", "-" }, body);
+        const self = from(ctx);
+        const argv: []const []const u8 = &.{ "block", "call", "-s", session, "-b", block, "write", "-" };
+        const body = try std.json.Stringify.valueAlloc(arena, .{ .data = text }, .{});
+        _ = try self.call(arena, argv, body);
+        // No stop check here: once the text is typed, the Enter must follow.
+        if (self.submit_pause_ms > 0) std.Io.sleep(rt.io(), .fromMilliseconds(self.submit_pause_ms), .awake) catch {};
+        _ = try self.call(arena, argv, "{\"data\":\"\\r\"}");
     }
 
     fn programStatus(ctx: ?*anyopaque, arena: Allocator, session: []const u8, block: []const u8) anyerror!rx.StatusAnswer {

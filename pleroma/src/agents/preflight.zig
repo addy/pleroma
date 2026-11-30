@@ -1,8 +1,8 @@
-//! The spawn preflight: runs in /v1/command before the Hub, checks that Claude Code or agy
-//! trusts the folder, that a brief file reads and isn't in Pleroma's data folder (outside
-//! shared), and that the agy plugin is installed, makes
-//! paths canonical, and turns a resume or wake with no transcript into a fresh one. It also
-//! takes the folder fingerprint a verdict or a resubmit carries, which never refuses.
+//! The spawn preflight: runs in /v1/command before the Hub, checks that Claude Code
+//! trusts the folder and that a brief file reads and isn't in Pleroma's data folder
+//! (outside shared), makes paths canonical, and turns a resume or wake with no
+//! transcript into a fresh one. It also takes the folder fingerprint a verdict or a
+//! resubmit carries, which never refuses.
 //! "Reference: preflight" in the P4 plan. A path problem is a refusal, never an error.
 
 const std = @import("std");
@@ -16,7 +16,6 @@ const model = @import("../core/model.zig");
 const state_mod = @import("../core/state.zig");
 const api_mod = @import("../server/api.zig");
 const hub_mod = @import("../server/hub.zig");
-const run = @import("../rex/run.zig");
 const log_mod = @import("../log.zig");
 const trust = @import("trust.zig");
 const git_mod = @import("git.zig");
@@ -34,14 +33,11 @@ pub const Homes = struct {
     claude_json: []const u8,
     claude_projects: []const u8,
     claude_skills: []const u8,
-    agy_settings: []const u8,
-    agy_brain: []const u8,
     /// Where each Aeon's home is made: <aeon_homes>\<id> (the spec's aeon_home default; no setting until A3).
     aeon_homes: []const u8,
 };
 
-/// From USERPROFILE (Windows) or HOME (POSIX): .claude.json, .claude/projects, .claude/skills,
-/// .gemini/antigravity-cli/settings.json, .gemini/antigravity-cli/brain.
+/// From USERPROFILE (Windows) or HOME (POSIX): .claude.json, .claude/projects, .claude/skills.
 pub fn homesFromEnv(arena: Allocator, env: *const std.process.Environ.Map) !Homes {
     const home = platform.homeDir(env) orelse return if (platform.is_windows) error.NoUserProfile else error.HomeNotSet;
     return homesFromHome(arena, home);
@@ -53,25 +49,16 @@ pub fn homesFromHome(arena: Allocator, home: []const u8) !Homes {
         .claude_json = try std.fs.path.join(arena, &.{ home, ".claude.json" }),
         .claude_projects = try std.fs.path.join(arena, &.{ home, ".claude", "projects" }),
         .claude_skills = try std.fs.path.join(arena, &.{ home, ".claude", "skills" }),
-        .agy_settings = try std.fs.path.join(arena, &.{ home, ".gemini", "antigravity-cli", "settings.json" }),
-        .agy_brain = try std.fs.path.join(arena, &.{ home, ".gemini", "antigravity-cli", "brain" }),
         .aeon_homes = try std.fs.path.join(arena, &.{ home, "projects", "pleroma-aeons" }),
     };
 }
 
 const max_trust_bytes = 64 << 20;
-const plugin_timeout_ms = 5000;
-const refresh_every_ms = 30_000;
-const step_ms = 25;
 
 const claude_summon_msg = "Claude Code hasn't trusted {s} yet. Open Claude Code there once and accept the trust prompt, then summon again.";
-const agy_summon_msg = "agy hasn't trusted {s} yet. Open agy there once and trust the folder, then summon again.";
 const claude_spawn_msg = "Claude Code hasn't trusted {s} yet. Ask the user to open Claude Code there once and accept the trust prompt, then spawn again.";
-const agy_spawn_msg = "agy hasn't trusted {s} yet. Ask the user to open agy there once and trust the folder, then spawn again.";
 const skill_msg = "The {s} skill isn't installed in {s}. Archons start with /{s}: install it (or unset PLEROMA_ARCHON_SKILL / archon_skill), then summon again.";
 const aeon_trust_msg = "Claude Code hasn't trusted {s} yet. Open Claude Code there once and accept the trust prompt, then run pleroma wake {s} again.";
-const plugin_spawn_tail = ". Ask the user to run pleroma agy-plugin --install, then spawn again.";
-const plugin_summon_tail = ". Run pleroma agy-plugin --install, then summon again.";
 const api_off_msg = "API billing is off on this machine. The user can turn it on with pleroma api-billing on.";
 const no_key_msg = "no API key; the user can put one in {s}";
 
@@ -84,8 +71,6 @@ pub const Preflight = struct {
     homes: Homes,
     /// Pleroma's data folder: a brief may come from its shared folder, never from the rest.
     data: []const u8,
-    agy_exe: []const u8,
-    runner: run.Runner,
     logger: log_mod.Log,
     /// Optional environment override for PATH / PLEROMA_ARCHON_SKILL lookups (defaults to rt.env()).
     env: ?*const std.process.Environ.Map = null,
@@ -97,20 +82,13 @@ pub const Preflight = struct {
     archon_skill_override: ?[]const u8 = null,
     /// serve's billing module, which outlives this; null (not wired) refuses every API spawn.
     billing: ?*billing.Module = null,
-    /// Guards plugin and plugin_ms; never held while the listing runs.
-    mutex: std.Io.Mutex = .init,
-    plugin: ?bool = null,
-    plugin_ms: i64 = 0,
-    poked: std.atomic.Value(bool) = .init(false),
-    stopping: std.atomic.Value(bool) = .init(false),
-    thread: ?std.Thread = null,
 
-    pub fn init(gpa: Allocator, homes: Homes, data: []const u8, agy_exe: []const u8, runner: run.Runner, logger: log_mod.Log) Preflight {
-        return .{ .gpa = gpa, .homes = homes, .data = data, .agy_exe = agy_exe, .runner = runner, .logger = logger };
+    pub fn init(gpa: Allocator, homes: Homes, data: []const u8, logger: log_mod.Log) Preflight {
+        return .{ .gpa = gpa, .homes = homes, .data = data, .logger = logger };
     }
 
     pub fn deinit(self: *Preflight) void {
-        self.stop();
+        _ = self;
     }
 
     pub fn api(self: *Preflight) api_mod.Preflight {
@@ -233,10 +211,6 @@ pub const Preflight = struct {
                     }
                 }
             },
-            .agy => {
-                if (!self.agyTrusts(arena, cwd)) return .{ .code = .bad_state, .message = try std.fmt.allocPrint(arena, agy_summon_msg, .{cwd}) };
-                if (try self.pluginRefusal(arena, plugin_summon_tail)) |r| return r;
-            },
             .custom => {
                 if (try self.checkCustomHarness(arena, cmd.summon.harness)) |r| return r;
             },
@@ -313,10 +287,6 @@ pub const Preflight = struct {
         }
         switch (s.agent) {
             .claude => if (!self.claudeTrusts(arena, cwd)) return .{ .code = .bad_state, .message = try std.fmt.allocPrint(arena, claude_spawn_msg, .{cwd}) },
-            .agy => {
-                if (!self.agyTrusts(arena, cwd)) return .{ .code = .bad_state, .message = try std.fmt.allocPrint(arena, agy_spawn_msg, .{cwd}) };
-                if (try self.pluginRefusal(arena, plugin_spawn_tail)) |r| return r;
-            },
             .custom => {
                 if (try self.checkCustomHarness(arena, s.harness)) |r| return r;
             },
@@ -368,13 +338,13 @@ pub const Preflight = struct {
 
     /// An API spawn: refused while the module is off (or not wired); otherwise, without a key
     /// or with this month's budget used up, it goes on the subscription with the reason in
-    /// api_unavailable. An agy or custom spawn is left to core, which refuses it with its own text.
+    /// api_unavailable. A custom spawn is left to core, which refuses it with its own text.
     /// Runs outside any hub.query: the module calls the hub.
     fn spawnBilling(self: *Preflight, arena: Allocator, hub: *Hub, cmd: *core.Command) !?Refusal {
         if (cmd.spawn.billing != .api) return null;
         const m = self.billing orelse return bad(.bad_state, api_off_msg);
         if (!m.enabled()) return bad(.bad_state, api_off_msg);
-        if (cmd.spawn.agent == .agy or cmd.spawn.agent == .custom) return null;
+        if (cmd.spawn.agent == .custom) return null;
         if (!apikey.keyPresent(rt.io(), self.data)) {
             cmd.spawn.api_unavailable = try self.noKeyText(arena);
             return null;
@@ -387,21 +357,6 @@ pub const Preflight = struct {
 
     fn noKeyText(self: *Preflight, arena: Allocator) ![]const u8 {
         return std.fmt.allocPrint(arena, no_key_msg, .{try apikey.keyPath(arena, self.data)});
-    }
-    /// The refusal for a missing agy plugin, from the cached answer; null when installed.
-    fn pluginRefusal(self: *Preflight, arena: Allocator, tail: []const u8) !?Refusal {
-        const io = rt.io();
-        self.mutex.lockUncancelable(io);
-        const known = self.plugin;
-        const at = self.plugin_ms;
-        self.mutex.unlock(io);
-        if (known == true) return null;
-        self.poked.store(true, .release);
-        const msg = if (known == null)
-            try std.fmt.allocPrint(arena, "The Pleroma agy plugin isn't installed{s}", .{tail})
-        else
-            try std.fmt.allocPrint(arena, "The Pleroma agy plugin isn't installed (checked {d} s ago){s}", .{ @divFloor(@max(0, nowMs() - at), 1000), tail });
-        return .{ .code = .bad_state, .message = msg };
     }
 
     /// path lies in the data folder but not in its shared folder, as given or as both real paths
@@ -417,15 +372,9 @@ pub const Preflight = struct {
         return trust.claudeTrusted(v, cwd);
     }
 
-    fn agyTrusts(self: *Preflight, arena: Allocator, cwd: []const u8) bool {
-        const v = readJson(arena, self.homes.agy_settings) orelse return false;
-        return trust.agyTrusted(v, cwd);
-    }
+    const Target = struct { kind: model.AgentKind, session_id: ?[]const u8, billing: model.Billing };
 
-    const Target = struct { kind: model.AgentKind, session_id: ?[]const u8, conversation_id: ?[]const u8, billing: model.Billing };
-
-    /// Claude: <projects>\*\<session_id>.jsonl exists. agy: the folder <brain>\<conversation_id>.
-    /// An agy agent with no conversation id yet is left to core, which launches it fresh.
+    /// Claude: <projects>\*\<session_id>.jsonl exists.
     fn hasTranscript(self: *Preflight, arena: Allocator, t: Target) bool {
         const io = rt.io();
         switch (t.kind) {
@@ -433,68 +382,7 @@ pub const Preflight = struct {
                 const id = t.session_id orelse return false;
                 return claudeTranscript(arena, io, self.homes.claude_projects, id);
             },
-            .agy => {
-                const id = t.conversation_id orelse return true;
-                if (!plainName(id)) return false;
-                var brain = Dir.cwd().openDir(io, self.homes.agy_brain, .{}) catch return false;
-                defer brain.close(io);
-                var d = brain.openDir(io, id, .{}) catch return false;
-                d.close(io);
-                return true;
-            },
             .custom => return true,
-        }
-    }
-
-    /// Runs the plugin listing now (5 s deadline) and stores the answer and its time.
-    pub fn refreshPlugin(self: *Preflight) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const argv = [_][]const u8{ self.agy_exe, "plugin", "list", "--json" };
-        const installed = blk: {
-            const res = self.runner.run(arena, &argv, null, plugin_timeout_ms) catch |err| {
-                self.logger.write(.warn, "preflight: agy plugin list failed: {t}", .{err});
-                break :blk false;
-            };
-            break :blk res.code == 0 and trust.pluginListed(arena, res.stdout, "pleroma");
-        };
-        const io = rt.io();
-        self.mutex.lockUncancelable(io);
-        defer self.mutex.unlock(io);
-        self.plugin = installed;
-        self.plugin_ms = nowMs();
-    }
-
-    /// The refresher thread: refreshPlugin at start, every 30 s, and when check pokes it.
-    pub fn start(self: *Preflight) !void {
-        if (self.thread != null) return;
-        self.stopping.store(false, .release);
-        self.thread = try std.Thread.spawn(.{}, refresher, .{self});
-    }
-
-    pub fn requestStop(self: *Preflight) void {
-        self.stopping.store(true, .release);
-    }
-
-    pub fn stop(self: *Preflight) void {
-        self.requestStop();
-        if (self.thread) |t| t.join();
-        self.thread = null;
-    }
-
-    fn refresher(self: *Preflight) void {
-        const io = rt.io();
-        self.refreshPlugin();
-        var waited: u32 = 0;
-        while (!self.stopping.load(.acquire)) {
-            std.Io.sleep(io, .fromMilliseconds(step_ms), .awake) catch return;
-            waited += step_ms;
-            if (self.stopping.load(.acquire)) return;
-            if (self.poked.swap(false, .acq_rel) or waited >= refresh_every_ms) {
-                waited = 0;
-                self.refreshPlugin();
-            }
         }
     }
 };
@@ -588,7 +476,6 @@ fn target(arena: Allocator, hub: *Hub, caller: routing.Caller, who: Who) !?Prefl
             return .{
                 .kind = agent.kind,
                 .session_id = if (agent.session_id) |s| try a.dupe(u8, s) else null,
-                .conversation_id = if (agent.conversation_id) |s| try a.dupe(u8, s) else null,
                 .billing = agent.billing,
             };
         }

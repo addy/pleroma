@@ -67,7 +67,7 @@ fn readFixture(arena: std.mem.Allocator) !Value {
 }
 
 /// The fixture's scene on Saturn: genesis (r90), a decision by the Archon, a
-/// note by kamea-math (claude), a result by kamea-view (agy), then the Archon's cast.
+/// note by kamea-math (claude), a result by kamea-view (custom), then the Archon's cast.
 /// Every burst is zeros, so each cast lands on cell 0.
 const Scene = struct {
     bytes: [1025]u8 = undefined,
@@ -87,7 +87,7 @@ const Scene = struct {
         try s.srv.ok(.user, .{ .summon = .{ .name = "Ialdabaoth", .goal = "the Quantum Kamea", .cwd = "C:\\w" } });
         try s.srv.ok(.{ .agent = "ialdabaoth" }, .{ .codex_add = .{ .kind = .decision, .text = "use Agrippa's squares" } });
         try s.srv.ok(.{ .agent = "ialdabaoth" }, .{ .spawn = .{ .slug = "kamea-math", .agent = .claude } });
-        try s.srv.ok(.{ .agent = "ialdabaoth" }, .{ .spawn = .{ .slug = "kamea-view", .agent = .agy } });
+        try s.srv.ok(.{ .agent = "ialdabaoth" }, .{ .spawn = .{ .slug = "kamea-view", .agent = .custom, .harness = "codex" } });
         try s.srv.ok(.{ .agent = "ialdabaoth/kamea-math" }, .{ .codex_add = .{ .kind = .note, .text = "tables cited" } });
         try s.srv.ok(.{ .agent = "ialdabaoth/kamea-view" }, .{ .codex_add = .{ .kind = .result, .text = "the [k] view" } });
         s.fixed.bytes = s.bytes[1..]; // the cast: 1024 zeros

@@ -30,7 +30,6 @@ test "parse supports preset shorthand, 1-liner command string, and full object" 
         \\{
         \\  "default_agent": "copilot",
         \\  "archon_skill": "i-have-adhd",
-        \\  "agy_model_prefix": "gemini-5-pro",
         \\  "harnesses": {
         \\    "copilot": "preset:copilot",
         \\    "mybot": "mybot --model {model} -i {prompt}",
@@ -48,7 +47,6 @@ test "parse supports preset shorthand, 1-liner command string, and full object" 
     const cfg = try config.parse(a, raw);
     try testing.expectEqualStrings("copilot", cfg.default_agent.?);
     try testing.expectEqualStrings("i-have-adhd", cfg.archon_skill.?);
-    try testing.expectEqualStrings("gemini-5-pro", cfg.agy_model_prefix.?);
     try testing.expectEqual(@as(usize, 3), cfg.harnesses.len);
 
     const copilot = config.findHarness(cfg, "copilot").?;
@@ -151,7 +149,6 @@ test "validateHarnessName rejects builtins, custom, and invalid slugs" {
     try config.validateHarnessName("copilot");
     try config.validateHarnessName("my-bot-2");
     try testing.expectError(error.Reserved, config.validateHarnessName("claude"));
-    try testing.expectError(error.Reserved, config.validateHarnessName("agy"));
     try testing.expectError(error.Reserved, config.validateHarnessName("custom"));
     try testing.expectError(error.BadChar, config.validateHarnessName("MyBot"));
     try testing.expectError(error.Empty, config.validateHarnessName(""));
@@ -254,23 +251,18 @@ test "resolve helpers enforce env > config > default precedence" {
     const empty: config.Config = .{};
     try testing.expectEqualStrings("", config.resolveArchonSkill(&env, empty));
     try testing.expectEqualStrings("claude", config.resolveDefaultAgent(&env, empty));
-    try testing.expectEqualStrings("gemini-4-neon", config.resolveAgyModelPrefix(&env, empty));
 
     const cfg: config.Config = .{
         .archon_skill = "my-skill",
         .default_agent = "copilot",
-        .agy_model_prefix = "gemini-5",
     };
     try testing.expectEqualStrings("my-skill", config.resolveArchonSkill(&env, cfg));
     try testing.expectEqualStrings("copilot", config.resolveDefaultAgent(&env, cfg));
-    try testing.expectEqualStrings("gemini-5", config.resolveAgyModelPrefix(&env, cfg));
 
     try env.put("PLEROMA_ARCHON_SKILL", "env-skill");
-    try env.put("PLEROMA_DEFAULT_AGENT", "agy");
-    try env.put("PLEROMA_AGY_MODEL_PREFIX", "env-prefix");
+    try env.put("PLEROMA_DEFAULT_AGENT", "codex");
     try testing.expectEqualStrings("env-skill", config.resolveArchonSkill(&env, cfg));
-    try testing.expectEqualStrings("agy", config.resolveDefaultAgent(&env, cfg));
-    try testing.expectEqualStrings("env-prefix", config.resolveAgyModelPrefix(&env, cfg));
+    try testing.expectEqualStrings("codex", config.resolveDefaultAgent(&env, cfg));
 }
 
 test "ui parsing supports absent, null, auto, none, false, 1-liner command, and full object" {

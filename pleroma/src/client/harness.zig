@@ -165,7 +165,7 @@ pub fn execute(arena: Allocator, io: std.Io, env: *const Map, args: []const []co
             return .{ .code = 1, .stderr = try std.fmt.allocPrint(arena, "pleroma harness: can't read config.json: {t}\n", .{err}) };
         };
         const removed = config.removeHarness(arena, &cfg, name) catch |err| switch (err) {
-            error.BuiltinHarness => return .{ .code = 1, .stderr = "pleroma harness remove: built-in harnesses (claude, agy) can't be removed.\n" },
+            error.BuiltinHarness => return .{ .code = 1, .stderr = "pleroma harness remove: built-in harness (claude) can't be removed.\n" },
             else => return err,
         };
         if (!removed) {

@@ -434,7 +434,7 @@ const Rig = struct {
             "{\"projects\":{}}";
         try r.t.put("home/.claude.json", claude_json);
         const homes = try preflight_mod.homesFromHome(r.t.a(), try r.t.path("home"));
-        r.pf = preflight_mod.Preflight.init(gpa, homes, try r.t.path("data"), "C:\\fake\\agy.exe", r.fake.runner(), .{});
+        r.pf = preflight_mod.Preflight.init(gpa, homes, try r.t.path("data"), .{});
         // Initialised before the server starts: it only stores the hub.
         try r.packer.init(gpa, &r.ts.hub, fakeGit(&r.fake), &r.pf, try r.t.path("data\\shared"), r.ts.mlog.log());
         r.packer.utc_offset_min = -360;

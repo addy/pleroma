@@ -7,8 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Role = enum { archon, familiar, aeon };
-pub const AgentKind = enum { claude, agy, custom };
-pub const AgyLevel = enum { low, medium, high, xhigh };
+pub const AgentKind = enum { claude, custom };
 pub const Effort = enum { low, medium, high, xhigh, max };
 pub const AgentState = enum {
     starting,
@@ -271,7 +270,7 @@ pub fn titleWithGlyph(arena: Allocator, role: Role, display: []const u8, kind: A
     return billedTitleWithGlyph(arena, role, display, kind, glyph_override, .subscription, s);
 }
 
-/// title, with " $" after the name (and after agy's star) for an agent on the API key.
+/// title, with " $" after the name for an agent on the API key.
 pub fn billedTitle(arena: Allocator, role: Role, display: []const u8, kind: AgentKind, billing: Billing, s: AgentState) ![]u8 {
     return billedTitleWithGlyph(arena, role, display, kind, null, billing, s);
 }
@@ -285,7 +284,6 @@ pub fn billedTitleWithGlyph(arena: Allocator, role: Role, display: []const u8, k
     };
     const mark_sep, const mark = switch (kind) {
         .claude => .{ "", "" },
-        .agy => .{ " ", "✦" },
         .custom => blk: {
             const g = if (glyph_override) |ov| (if (ov.len > 0) ov else "◈") else "◈";
             break :blk .{ " ", g };

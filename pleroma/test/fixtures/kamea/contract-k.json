@@ -169,7 +169,7 @@
         "kind": "result",
         "agent": "ialdabaoth-2/kamea-view",
         "agent_name": "kamea-view",
-        "agent_kind": "agy",
+        "agent_kind": "custom",
         "ordinal": 3,
         "row": 0,
         "col": 2,

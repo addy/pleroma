@@ -219,11 +219,6 @@ fn wrap(comptime f: RouteFn) http.Handler {
                 error.Unavailable => return unavailableWithHeaders(res, cors_headers),
                 else => |e| return e,
             } orelse return; // authenticate wrote the 401
-            if (c.who == .agent) {
-                if (req.header("x-pleroma-conversation")) |conv| {
-                    if (!try checkConversation(&c, conv)) return;
-                }
-            }
             f(&c) catch |err| switch (err) {
                 error.Unavailable => return unavailableWithHeaders(res, cors_headers),
                 else => |e| return e,
@@ -358,27 +353,6 @@ fn denyWithHeaders(res: *http.Response, arena: Allocator, cors_headers: []const 
     return null;
 }
 
-fn checkConversation(c: *Ctx, conv: []const u8) !bool {
-    const id = c.who.agent;
-    const check = try c.api.hub.query(identity.ConversationCheck, c.arena, .{ id, conv }, struct {
-        fn run(q: struct { []const u8, []const u8 }, _: Allocator, st: *const State) anyerror!identity.ConversationCheck {
-            const agent = st.get(q[0]) orelse return .mismatch;
-            return identity.checkConversation(agent.conversation_id, q[1]);
-        }
-    }.run);
-    switch (check) {
-        .ok => return true,
-        .unbound => {
-            _ = try c.api.hub.submit(c.arena, .{ .agent = id }, .{ .bind_conversation = .{ .conversation_id = conv } });
-            return true;
-        },
-        .mismatch => {
-            try failCtx(c, .forbidden, try std.fmt.allocPrint(c.arena, "This conversation doesn't belong to {s}.", .{id}));
-            return false;
-        },
-    }
-}
-
 // ---- routes ------------------------------------------------------------------
 
 fn health(c: *Ctx) anyerror!void {
@@ -463,7 +437,7 @@ fn parseCommandBody(arena: Allocator, raw: []const u8) !core.Command {
             if (cmd_ptr.object.getPtr(op)) |op_ptr| {
                 if (op_ptr.* == .object) {
                     if (op_ptr.object.get("agent")) |ag_val| {
-                        if (ag_val == .string and !std.mem.eql(u8, ag_val.string, "claude") and !std.mem.eql(u8, ag_val.string, "agy") and !std.mem.eql(u8, ag_val.string, "custom")) {
+                        if (ag_val == .string and !std.mem.eql(u8, ag_val.string, "claude") and !std.mem.eql(u8, ag_val.string, "custom")) {
                             const slug = ag_val.string;
                             try op_ptr.object.put(arena, "agent", .{ .string = "custom" });
                             if (op_ptr.object.get("harness") == null) {
@@ -672,7 +646,7 @@ fn hook(c: *Ctx) anyerror!void {
     const body = std.json.parseFromSliceLeaky(Body, c.arena, c.req.body, .{ .allocate = .alloc_always }) catch {
         return fail(c.res, c.arena, .bad_input, "Malformed hook request.");
     };
-    const kind = std.meta.stringToEnum(hooks.Kind, body.kind) orelse return fail(c.res, c.arena, .bad_input, "kind must be claude or agy.");
+    const kind = std.meta.stringToEnum(hooks.Kind, body.kind) orelse return fail(c.res, c.arena, .bad_input, "kind must be claude.");
     const ev = hooks.parseEvent(kind, body.event) orelse {
         return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Unknown hook event {s} for {s}.", .{ body.event, body.kind }));
     };
@@ -844,7 +818,7 @@ fn postHarnesses(c: *Ctx) anyerror!void {
         };
     } else if (std.mem.eql(u8, body.action, "remove")) {
         const removed = config.removeHarness(c.arena, &cfg, body.name) catch |err| switch (err) {
-            error.BuiltinHarness => return fail(c.res, c.arena, .bad_input, "Built-in harnesses (claude, agy) can't be removed."),
+            error.BuiltinHarness => return fail(c.res, c.arena, .bad_input, "Built-in harness (claude) can't be removed."),
             else => return err,
         };
         if (!removed) return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Harness '{s}' isn't configured.", .{body.name}));
@@ -1036,7 +1010,6 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
         kind: model.AgentKind,
         harness: ?[]const u8,
         glyph: ?[]const u8,
-        level: ?model.AgyLevel,
         state: model.AgentState,
         state_since_ms: i64,
         unread: usize,
@@ -1050,7 +1023,7 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
         }
     };
     const Entry = struct { seq: u64, ts: i64, agent: []const u8, kind: model.CodexKind, text: []const u8 };
-    const Arch = struct { id: []const u8, name: []const u8, kind: model.AgentKind, harness: ?[]const u8, glyph: ?[]const u8, level: ?model.AgyLevel, goal: ?[]const u8, state: model.AgentState, state_since_ms: i64, unread: usize, rex_session: ?[]const u8, rex_window: ?[]const u8, familiars: []const Fam, codex: []const Entry };
+    const Arch = struct { id: []const u8, name: []const u8, kind: model.AgentKind, harness: ?[]const u8, glyph: ?[]const u8, goal: ?[]const u8, state: model.AgentState, state_since_ms: i64, unread: usize, rex_session: ?[]const u8, rex_window: ?[]const u8, familiars: []const Fam, codex: []const Entry };
     const AeonView = struct { id: []const u8, name: []const u8, job: []const u8, kind: model.AgentKind, state: model.AgentState, state_since_ms: i64, rex_session: ?[]const u8, rex_window: ?[]const u8, reviewing: ?[]const u8, round: ?u32, queued: usize };
     var archons: std.ArrayList(Arch) = .empty;
     for (st.agents()) |ag| {
@@ -1062,7 +1035,6 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
             .kind = f.kind,
             .harness = f.harness,
             .glyph = if (f.kind == .custom) config.glyphForCustom(cfg, f.harness) else null,
-            .level = f.level,
             .state = f.state,
             .state_since_ms = f.state_since_ms,
             .unread = (try st.unread(a, f.id)).len,
@@ -1082,7 +1054,6 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
             .kind = ag.kind,
             .harness = ag.harness,
             .glyph = if (ag.kind == .custom) config.glyphForCustom(cfg, ag.harness) else null,
-            .level = ag.level,
             .goal = ag.goal,
             .state = ag.state,
             .state_since_ms = ag.state_since_ms,

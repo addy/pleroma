@@ -4,7 +4,7 @@ import { aeonState, reviewState } from "../../dev/fixtures";
 import { ReplyError, parseStateView, parseFailure, parseServerInfo, parseJumpReply, parseCommandReply, parseKamea, parseHarnessesView } from "./validate";
 
 const fam = (over: Record<string, unknown> = {}) => ({
-  id: "f1", name: "Gad", kind: "claude", level: null, state: "working", state_since_ms: 5, unread: 0,
+  id: "f1", name: "Gad", kind: "claude", state: "working", state_since_ms: 5, unread: 0,
   rex_session: null, rex_window: "w1", extra: { deep: true }, ...over,
 });
 const view = () => ({
@@ -12,7 +12,7 @@ const view = () => ({
   archons: [{
     id: "a1", name: "Sabaoth", goal: null, state: "hibernating", state_since_ms: 10, unread: 2,
     rex_session: null, rex_window: null, extra: 1,
-    familiars: [fam(), fam({ id: "f2", level: "high", rex_session: "s1" })],
+    familiars: [fam(), fam({ id: "f2", rex_session: "s1" })],
     codex: [{ seq: 1, ts: 2, agent: "f1", kind: "note", text: "hi", extra: 0 }],
   }],
   asks: [{ seq: 4, ts: 5, archon: "a1", archon_name: "Sabaoth", agent: "f1", agent_name: "Gad", kind: "question", text: "ok?", choices: ["yes", "no"], extra: 1 }],
@@ -23,8 +23,6 @@ test("parseStateView accepts the P2 shape", () => {
   expect(s.seq).toBe(7);
   expect(s.archons[0]!.goal).toBeNull();
   expect(s.archons[0]!.state).toBe("hibernating");
-  expect(s.archons[0]!.familiars[0]!.level).toBeNull();
-  expect(s.archons[0]!.familiars[1]!.level).toBe("high");
   expect(s.archons[0]!.familiars[1]!.rex_session).toBe("s1");
   expect(s.archons[0]!.codex[0]!.text).toBe("hi");
   expect(s.asks[0]!.choices).toEqual(["yes", "no"]);
@@ -136,7 +134,7 @@ test("parseKamea accepts the contract K fixture", async () => {
     void: "Stop polishing what nobody reads.",
   });
   expect(k.strokes).toHaveLength(5);
-  expect(k.strokes[3]).toMatchObject({ agent_kind: "agy", row: 0, col: 2, value: 4 });
+  expect(k.strokes[3]).toMatchObject({ agent_kind: "custom", row: 0, col: 2, value: 4 });
   expect(k.balance).toEqual({ rows: [2, 0, 1], cols: [0, 0, 3], harmony: 0.4, word: "harmonic" });
 });
 

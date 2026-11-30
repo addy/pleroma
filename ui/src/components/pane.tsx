@@ -371,7 +371,7 @@ function detailLinesLive(d: Detail): Seg[][] {
 function strokeColor(kind: KameaAgentKind): string {
   switch (kind) {
     case "claude": return kameaPalette.ember;
-    case "agy": return kameaPalette.starlight;
+    case "custom": return kameaPalette.amethyst;
     case "archon": return kameaPalette.gold;
     default: return kameaPalette.parchment;
   }
@@ -485,8 +485,8 @@ function kameaLines(kv: KameaView, innerW: number, innerH: number, stale: boolea
     { t: " archon ", fg: ui.dim },
     { t: "•", fg: kameaPalette.ember },
     { t: " claude ", fg: ui.dim },
-    { t: "•", fg: kameaPalette.starlight },
-    { t: " agy", fg: ui.dim },
+    { t: "•", fg: kameaPalette.amethyst },
+    { t: " custom", fg: ui.dim },
   ];
 
   const out: Seg[][] = [];

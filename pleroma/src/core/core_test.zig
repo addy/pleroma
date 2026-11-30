@@ -216,9 +216,6 @@ test "spawn validates and counts" {
     const sab: routing.Caller = .{ .agent = "sabaoth" };
     const bad = [_][]const u8{ "../x", "a/b", "a\\b", "CON", "nul", "x.", "-x", "x-", "Fix", "archon", "user", "sabaoth", "abcdefghijklmnopqrstuvwxy" };
     for (bad) |slug| try f.no(sab, .{ .spawn = .{ .slug = slug, .agent = .claude } }, .bad_input);
-    try f.no(sab, .{ .spawn = .{ .slug = "x", .agent = .agy, .model = "gemini" } }, .bad_input);
-    try f.no(sab, .{ .spawn = .{ .slug = "x", .agent = .agy, .effort = .high } }, .bad_input);
-    try f.no(sab, .{ .spawn = .{ .slug = "x", .agent = .claude, .level = .high } }, .bad_input);
     try f.no(sab, .{ .spawn = .{ .slug = "x", .agent = .claude, .brief_file = "" } }, .bad_input);
     try f.no(sab, .{ .spawn = .{ .slug = "x", .agent = .claude, .cwd = "a\nb" } }, .bad_input);
 
@@ -228,8 +225,7 @@ test "spawn validates and counts" {
     try testing.expectEqual(@as(usize, 36), fix.events[1].ev.launched.session_id.?.len);
     try testing.expectEqual(@as(usize, 1), countTag(fix.effects, .launch));
     try testing.expectEqualStrings("sabaoth", fix.effects[fix.effects.len - 1].refresh_codex.archon);
-    const tests = try f.spawn("sabaoth", "tests", .agy);
-    try testing.expectEqual(@as(?model.AgyLevel, .high), tests.events[0].ev.familiar_spawned.level);
+    const tests = try f.ok(sab, .{ .spawn = .{ .slug = "tests", .agent = .custom, .harness = "codex" } });
     try testing.expect(tests.events[1].ev.launched.session_id == null);
     try testing.expectEqual(model.AgentState.starting, f.st.get("sabaoth/tests").?.state);
     _ = try f.spawn("sabaoth", "c", .claude);
@@ -274,7 +270,7 @@ fn mailWorld(f: *Fixture) !void {
     _ = try f.summon("Sabaoth");
     _ = try f.summon("Iao");
     _ = try f.spawn("sabaoth", "fix-auth", .claude);
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
 }
 
 test "mail flows on allowed routes" {
@@ -554,7 +550,7 @@ test "sleep closes the tab and keeps Familiars running" {
 
 fn bigWorld(f: *Fixture) !void {
     try world(f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     _ = try f.summon("Iao");
     _ = try f.spawn("iao", "schema", .claude);
     try f.move("iao/schema", .working);
@@ -624,12 +620,12 @@ test "fresh wake launches a new session" {
     try testing.expectEqual(model.LaunchMode.fresh, findEffect(w.effects, .launch).?.launch.mode);
 }
 
-test "agy worktree is refused" {
+test "custom harness worktree is refused" {
     var f: Fixture = undefined;
     f.init();
     defer f.deinit();
     try world(&f);
-    const r = try f.refusal(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "wt", .agent = .agy, .worktree = true } }, .bad_input);
+    const r = try f.refusal(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "wt", .agent = .custom, .harness = "codex", .worktree = true } }, .bad_input);
     try testing.expectEqualStrings("worktree is for Claude Familiars.", r.message);
     _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "wt2", .agent = .claude, .worktree = true } });
 }
@@ -750,7 +746,7 @@ test "a user's pause tells the Archon" {
     f.init();
     defer f.deinit();
     try world(&f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     const p = try f.ok(.user, .{ .pause = .{ .familiar = "tests" } });
     try testing.expectEqual(@as(usize, 3), p.events.len);
     try testing.expectEqualStrings("sabaoth/tests", p.events[1].ev.mail_sent.to);
@@ -791,18 +787,6 @@ test "a fresh resume starts a new conversation" {
     try testing.expect(!std.mem.eql(u8, first, f.st.get("sabaoth/fix-auth").?.session_id.?));
 }
 
-test "an agy Familiar with no conversation resumes fresh" {
-    var f: Fixture = undefined;
-    f.init();
-    defer f.deinit();
-    try world(&f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
-    _ = try f.ok(.system, .{ .gone = .{ .agent = "sabaoth/tests" } });
-    const r = try f.ok(.user, .{ .@"resume" = .{ .familiar = "sabaoth/tests" } });
-    try testing.expectEqual(model.LaunchMode.fresh, findEffect(r.effects, .launch).?.launch.mode);
-    try testing.expect(f.st.get("sabaoth/tests").?.session_id == null);
-}
-
 test "a resumed Familiar isn't told to stop again" {
     var f: Fixture = undefined;
     f.init();
@@ -834,7 +818,7 @@ test "pausing a Familiar stuck at a prompt is immediate" {
     f.init();
     defer f.deinit();
     try world(&f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     try f.raw(.{ .ask_opened = .{ .archon = "sabaoth", .agent = "sabaoth/tests", .kind = .prompt, .text = "stuck" } });
     const prompt_seq = f.st.nextSeq() - 1;
     const p = try f.ok(.user, .{ .pause = .{ .familiar = "tests" } });
@@ -878,7 +862,7 @@ test "any accepted command revives a lost agent" {
     f.init();
     defer f.deinit();
     try world(&f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     _ = try f.ok(.system, .{ .gone = .{ .agent = "sabaoth/fix-auth" } });
     const s = try f.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .send = .{ .to = "archon", .text = "still here" } });
     const first = s.events[0].ev.state_changed;
@@ -917,10 +901,10 @@ test "liveness from program status" {
     f.init();
     defer f.deinit();
     _ = try f.summon("Sabaoth");
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     const w = try f.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = status(.working) } });
     try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth/tests").?.state);
-    try testing.expectEqualStrings("◇ tests ✦ · working", w.effects[0].set_title.title);
+    try testing.expectEqualStrings("◇ tests · working", w.effects[0].set_title.title);
     _ = try f.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = status(.idle) } });
     try testing.expectEqual(model.AgentState.waiting, f.st.get("sabaoth/tests").?.state);
 
@@ -943,7 +927,7 @@ test "a stuck prompt raises one ask and clears itself" {
     f.init();
     defer f.deinit();
     _ = try f.summon("Sabaoth");
-    _ = try f.spawn("sabaoth", "tests", .agy);
+    _ = try f.spawn("sabaoth", "tests", .claude);
     const blocked: model.ProgramStatus = .{ .state = .blocked, .kind = .permission, .msg = "Approve Bash: mkdir x" };
     const b = try f.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = blocked } });
     try testing.expectEqual(@as(usize, 1), b.events.len);
@@ -979,27 +963,6 @@ test "binding Rex ids" {
     try f.no(.system, .{ .bind_rex = .{ .agent = "nobody", .session_id = "s", .window_id = "w", .block_id = "b" } }, .no_such_agent);
 }
 
-test "binding an agy conversation" {
-    var f: Fixture = undefined;
-    f.init();
-    defer f.deinit();
-    try world(&f);
-    _ = try f.spawn("sabaoth", "tests", .agy);
-    const tests: routing.Caller = .{ .agent = "sabaoth/tests" };
-    const b = try f.ok(tests, .{ .bind_conversation = .{ .conversation_id = "c-1" } });
-    try testing.expectEqualStrings("c-1", b.events[0].ev.conversation_bound.conversation_id);
-    try testing.expectEqual(@as(usize, 0), (try f.ok(tests, .{ .bind_conversation = .{ .conversation_id = "c-1" } })).events.len);
-    try f.no(tests, .{ .bind_conversation = .{ .conversation_id = "c-2" } }, .conflict);
-    try f.no(.{ .agent = "sabaoth/fix-auth" }, .{ .bind_conversation = .{ .conversation_id = "c-9" } }, .bad_input);
-    try f.no(tests, .{ .bind_conversation = .{ .conversation_id = "" } }, .bad_input);
-
-    _ = try f.ok(.user, .{ .pause = .{ .familiar = "tests" } });
-    _ = try f.ok(tests, .{ .codex_add = .{ .kind = .checkpoint, .text = "cp" } });
-    _ = try f.ok(.user, .{ .@"resume" = .{ .familiar = "tests", .fresh = true } });
-    _ = try f.ok(tests, .{ .bind_conversation = .{ .conversation_id = "c-2" } });
-    try testing.expectEqualStrings("c-2", f.st.get("sabaoth/tests").?.conversation_id.?);
-}
-
 test "a refused command changes nothing" {
     var f: Fixture = undefined;
     f.init();
@@ -1012,7 +975,6 @@ test "a refused command changes nothing" {
     try f.no(.{ .agent = "sabaoth" }, .{ .dismiss = .{ .ask = 1 } }, .forbidden);
     try f.no(.user, .{ .mark_read = .{ .through = 1 } }, .forbidden);
     try f.no(.user, .{ .codex_add = .{ .text = "x" } }, .forbidden);
-    try f.no(.user, .{ .bind_conversation = .{ .conversation_id = "c" } }, .forbidden);
     try f.no(.user, .prompt_submitted, .forbidden);
     try f.no(.user, .{ .ask = .{ .text = "x" } }, .forbidden);
     try f.no(.user, .{ .done = .{ .summary = "x" } }, .forbidden);
@@ -1063,9 +1025,8 @@ fn fullLife(s: *Script) !void {
     const tests: routing.Caller = .{ .agent = "sabaoth/tests" };
     try s.go(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "ship the login redesign", .cwd = "C:\\work\\app" } });
     try s.go(sab, .{ .spawn = .{ .slug = "fix-auth", .agent = .claude } });
-    try s.go(sab, .{ .spawn = .{ .slug = "tests", .agent = .agy, .level = .high } });
+    try s.go(sab, .{ .spawn = .{ .slug = "tests", .agent = .claude } });
     try s.go(.system, .{ .bind_rex = .{ .agent = "sabaoth/fix-auth", .session_id = "session:1", .window_id = "window:2", .block_id = "block:3" } });
-    try s.go(tests, .{ .bind_conversation = .{ .conversation_id = "c-1" } });
     try s.go(.system, .{ .program_status = .{ .agent = "sabaoth/fix-auth", .status = status(.working) } });
     try s.go(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = status(.working) } });
     try s.go(fix, .{ .send = .{ .to = "archon", .text = "schema migrated; tests next?" } });
@@ -1166,14 +1127,13 @@ test "every self-command from a lost Familiar" {
         .{ .name = "codex_add", .cmd = .{ .codex_add = .{ .kind = .checkpoint, .text = "cp" } } },
         .{ .name = "done", .cmd = .{ .done = .{ .summary = "ok" } } },
         .{ .name = "fail", .cmd = .{ .fail = .{ .reason = "no" } } },
-        .{ .name = "bind_conversation", .cmd = .{ .bind_conversation = .{ .conversation_id = "c-1" } } },
     };
     for (cases) |c| {
         var f: Fixture = undefined;
         f.init();
         defer f.deinit();
         _ = try f.summon("Sabaoth");
-        _ = try f.spawn("sabaoth", "tests", .agy);
+        _ = try f.spawn("sabaoth", "tests", .claude);
         _ = try f.ok(.system, .{ .gone = .{ .agent = "sabaoth/tests" } });
         _ = f.ok(.{ .agent = "sabaoth/tests" }, c.cmd) catch |err| {
             std.debug.print("case {s}\n", .{c.name});
@@ -1536,39 +1496,6 @@ test "retire always writes the Seal's result entry and asks for the Seal" {
     _ = try f.summon("Iao");
     const s = try f.ok(.user, .{ .retire = .{ .archon = "iao", .summary = "shipped" } });
     for (s.effects) |e| if (e == .write_seal) try testing.expectEqualStrings("shipped", e.write_seal.summary);
-}
-
-test "summon agy Archon, level rules, and wake" {
-    var f: Fixture = undefined;
-    f.init();
-    defer f.deinit();
-    try f.no(.user, .{ .summon = .{ .name = "Iao", .goal = "g", .cwd = "C:\\w", .agent = .claude, .level = .high } }, .bad_input);
-
-    const s = try f.ok(.user, .{ .summon = .{ .name = "Iao", .goal = "neon", .cwd = "C:\\w", .agent = .agy, .level = .xhigh } });
-    const ag = f.st.get("iao").?;
-    try testing.expectEqual(model.AgentKind.agy, ag.kind);
-    try testing.expectEqual(@as(?model.AgyLevel, .xhigh), ag.level);
-    try testing.expect(ag.session_id == null);
-    try testing.expectEqual(@as(?model.AgentKind, .agy), s.events[0].ev.archon_summoned.agent);
-
-    // Default agy level is high.
-    _ = try f.ok(.user, .{ .summon = .{ .name = "Horaios", .goal = "neon2", .cwd = "C:\\w", .agent = .agy } });
-    try testing.expectEqual(@as(?model.AgyLevel, .high), f.st.get("horaios").?.level);
-
-    // Wake without a bound conversation launches fresh without a Claude session_id.
-    _ = try f.ok(.user, .{ .sleep = .{ .archon = "iao" } });
-    _ = try f.ok(.{ .agent = "iao" }, .{ .codex_add = .{ .kind = .checkpoint, .text = "cp" } });
-    const w1 = try f.ok(.user, .{ .wake = .{ .archon = "iao" } });
-    try testing.expectEqual(model.LaunchMode.fresh, findEffect(w1.effects, .launch).?.launch.mode);
-    try testing.expect(f.st.get("iao").?.session_id == null);
-
-    // Once conversation is bound, wake resumes.
-    _ = try f.ok(.{ .agent = "iao" }, .{ .bind_conversation = .{ .conversation_id = "conv-1" } });
-    _ = try f.ok(.user, .{ .sleep = .{ .archon = "iao" } });
-    _ = try f.ok(.{ .agent = "iao" }, .{ .codex_add = .{ .kind = .checkpoint, .text = "cp2" } });
-    const w2 = try f.ok(.user, .{ .wake = .{ .archon = "iao" } });
-    try testing.expectEqual(model.LaunchMode.@"resume", findEffect(w2.effects, .launch).?.launch.mode);
-    try testing.expect(f.st.get("iao").?.session_id == null);
 }
 
 test "spawn records verify and its timeout" {
@@ -2196,7 +2123,6 @@ test "custom harness summon and spawn validate harness slug and allow model" {
     // Missing or reserved harness refused
     try f.no(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "g", .cwd = "C:\\w", .agent = .custom } }, .bad_input);
     try f.no(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "g", .cwd = "C:\\w", .agent = .custom, .harness = "claude" } }, .bad_input);
-    try f.no(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "g", .cwd = "C:\\w", .agent = .custom, .harness = "copilot", .level = .high } }, .bad_input);
 
     // Valid custom summon succeeds
     _ = try f.ok(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "g", .cwd = "C:\\w", .agent = .custom, .harness = "copilot" } });
@@ -2204,8 +2130,7 @@ test "custom harness summon and spawn validate harness slug and allow model" {
     try testing.expectEqual(model.AgentKind.custom, a.kind);
     try testing.expectEqualStrings("copilot", a.harness.?);
 
-    // Valid custom spawn with model succeeds; level/effort/worktree/api-billing refused
-    try f.no(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "b1", .agent = .custom, .harness = "codex", .level = .high } }, .bad_input);
+    // Valid custom spawn with model succeeds; effort/worktree/api-billing refused
     try f.no(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "b2", .agent = .custom, .harness = "codex", .effort = .high } }, .bad_input);
     try f.no(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "b3", .agent = .custom, .harness = "codex", .worktree = true } }, .bad_input);
     try f.no(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "b4", .agent = .custom, .harness = "codex", .billing = .api } }, .bad_input);
@@ -2289,8 +2214,8 @@ test "an API spawn records its billing, and falls back with the reason" {
     try testing.expect(!contains(bytes, "\"billing_note\""));
     try testing.expectEqualStrings("", findEffect(plain.effects, .launch).?.launch.prompt);
 
-    var r = try f.refusal(sab, .{ .spawn = .{ .slug = "x", .agent = .agy, .billing = .api } }, .bad_input);
-    try testing.expectEqualStrings("billing \"api\" is for Claude Familiars: agy bills to Google.", r.message);
+    var r = try f.refusal(sab, .{ .spawn = .{ .slug = "x", .agent = .custom, .harness = "codex", .billing = .api } }, .bad_input);
+    try testing.expectEqualStrings("billing \"api\" is for Claude Familiars.", r.message);
     r = try f.refusal(sab, .{ .spawn = .{ .slug = "x", .agent = .claude, .worktree = true, .billing = .api } }, .bad_input);
     try testing.expectEqualStrings("worktree can't be used with billing \"api\": give the Familiar a git worktree as its cwd.", r.message);
     r = try f.refusal(sab, .{ .spawn = .{ .slug = "x", .agent = .claude, .billing = .api, .api_unavailable = "a\nb" } }, .bad_input);
@@ -3408,12 +3333,12 @@ test "Horos's pass finishes the Familiar with one mail to its Archon" {
     try testing.expect(f.st.get("horos").?.aeon.?.reviewing == null);
 }
 
-test "an agy author's pass isn't marked same-model" {
+test "a custom harness author's pass isn't marked same-model" {
     var f: Fixture = undefined;
     f.init();
     defer f.deinit();
     _ = try f.summon("Sabaoth");
-    _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "rev", .agent = .agy, .cwd = "C:\\work\\app-rev", .review = true, .base = "b0b0" } });
+    _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "rev", .agent = .custom, .harness = "codex", .cwd = "C:\\work\\app-rev", .review = true, .base = "b0b0" } });
     const id = "sabaoth/rev";
     try f.move(id, .working);
     _ = try f.ok(.{ .agent = id }, .{ .done = .{ .summary = "s1" } });

@@ -1,4 +1,4 @@
-//! Per-launch tokens, their hashes, UUIDs and the agy conversation check.
+//! Per-launch tokens, their hashes, and UUIDs.
 //! All randomness comes from the std.Random the caller passes in.
 
 const std = @import("std");
@@ -78,14 +78,4 @@ pub fn uuidV4(random: std.Random) [36]u8 {
         o += 1;
     }
     return out;
-}
-
-pub const ConversationCheck = enum { ok, unbound, mismatch };
-
-/// `claimed` is the agy conversation id a call carries (null for Claude).
-/// P2 refuses on .mismatch and binds on .unbound.
-pub fn checkConversation(bound: ?[]const u8, claimed: ?[]const u8) ConversationCheck {
-    const c = claimed orelse return .ok;
-    const b = bound orelse return .unbound;
-    return if (std.mem.eql(u8, b, c)) .ok else .mismatch;
 }

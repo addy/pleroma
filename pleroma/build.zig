@@ -50,7 +50,7 @@ pub fn build(b: *std.Build) void {
     const live_step = b.step("live-rex", "Run the live Rex script against scratch sessions (touches the real Rex)");
     live_step.dependOn(&run_live.step);
 
-    // P4's live script: real Claude Code and agy Familiars under a scratch serve, in
+    // P4's live script: real Claude Code Familiars under a scratch serve, in
     // pleroma-test-* sessions only. Costs real model usage. Never part of "test".
     const agents_live_module = b.createModule(.{
         .root_source_file = b.path("src/agents_live.zig"),
@@ -61,7 +61,7 @@ pub fn build(b: *std.Build) void {
     const agents_live_tests = b.addTest(.{ .root_module = agents_live_module });
     const run_agents_live = b.addRunArtifact(agents_live_tests);
     run_agents_live.has_side_effects = true;
-    const agents_live_step = b.step("live-agents", "Run the live agents script (real Claude Code and agy; touches the real Rex)");
+    const agents_live_step = b.step("live-agents", "Run the live agents script (real Claude Code; touches the real Rex)");
     agents_live_step.dependOn(&run_agents_live.step);
 
     // Task 14's live script: an API Familiar end to end under a scratch serve, in pleroma-test-*

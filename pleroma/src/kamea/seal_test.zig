@@ -18,7 +18,7 @@ fn fixtureInput(sigil_buf: *[types.max_cells]Cell) seal.SealInput {
             .{ .cell = .{ .row = 1, .col = 0 }, .kind = "genesis", .agent_kind = .archon },
             .{ .cell = .{ .row = 2, .col = 2 }, .kind = "decision", .agent_kind = .archon },
             .{ .cell = .{ .row = 0, .col = 1 }, .kind = "note", .agent_kind = .claude },
-            .{ .cell = .{ .row = 0, .col = 2 }, .kind = "result", .agent_kind = .agy },
+            .{ .cell = .{ .row = 0, .col = 2 }, .kind = "result", .agent_kind = .custom },
             .{ .cell = .{ .row = 1, .col = 1 }, .kind = "oracle", .agent_kind = .archon },
         };
     };
@@ -251,9 +251,9 @@ test "cells outside the square are skipped" {
     var sb: [types.max_cells]Cell = undefined;
     var in = fixtureInput(&sb);
     const off = [_]seal.SealStroke{
-        .{ .cell = .{ .row = 0, .col = 0 }, .kind = "note", .agent_kind = .agy },
-        .{ .cell = .{ .row = 7, .col = 0 }, .kind = "note", .agent_kind = .agy },
-        .{ .cell = .{ .row = 1, .col = 1 }, .kind = "note", .agent_kind = .agy },
+        .{ .cell = .{ .row = 0, .col = 0 }, .kind = "note", .agent_kind = .custom },
+        .{ .cell = .{ .row = 7, .col = 0 }, .kind = "note", .agent_kind = .custom },
+        .{ .cell = .{ .row = 1, .col = 1 }, .kind = "note", .agent_kind = .custom },
     };
     in.strokes = &off;
     const bad_sigil = [_]Cell{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 9 } };
@@ -273,13 +273,13 @@ test "the segment takes the later stroke's agent colour" {
     var in = fixtureInput(&sb);
     const two = [_]seal.SealStroke{
         .{ .cell = .{ .row = 0, .col = 0 }, .kind = "note", .agent_kind = .archon },
-        .{ .cell = .{ .row = 1, .col = 1 }, .kind = "note", .agent_kind = .agy },
+        .{ .cell = .{ .row = 1, .col = 1 }, .kind = "note", .agent_kind = .custom },
     };
     in.strokes = &two;
     const svg = try seal.renderSvg(arena, in);
     const at = std.mem.indexOf(u8, svg, "class=\"seg\"").?;
     const line_end = std.mem.indexOfScalarPos(u8, svg, at, '\n').?;
-    try testing.expect(std.mem.indexOf(u8, svg[at..line_end], "#58B8F0") != null);
+    try testing.expect(std.mem.indexOf(u8, svg[at..line_end], "#B388EB") != null);
 }
 
 test "golden 3x3 ASCII seal" {
@@ -305,7 +305,7 @@ const golden_ascii =
     \\2026-11-27
     \\
     \\+-----+-----+-----+
-    \\|  8* |  3*c|  4*g|
+    \\|  8* |  3*c|  4*x|
     \\+-----+-----+-----+
     \\|  1#a|  5*a|  9o |
     \\+-----+-----+-----+
@@ -314,8 +314,8 @@ const golden_ascii =
     \\
     \\Sigil (o start, * path, # end):
     \\  9 -> 8 -> 7 -> 6 -> 5 -> 4 -> 3 -> 2 -> 1
-    \\Strokes (value kind/agent; a archon, c claude, g agy):
-    \\  1 genesis/a -> 2 decision/a -> 3 note/c -> 4 result/g -> 5 oracle/a
+    \\Strokes (value kind/agent; a archon, c claude, x custom):
+    \\  1 genesis/a -> 2 decision/a -> 3 note/c -> 4 result/x -> 5 oracle/a
     \\Goal: Build the Quantum Kamea
     \\Summary:
     \\  All four pillars landed: the squares, the pool, the view and the
@@ -356,14 +356,14 @@ const golden_svg =
     \\<g class="trajectory" fill="none" stroke-width="2.00" stroke-linecap="round" opacity="0.85">
     \\<line class="seg" x1="188.00" y1="332.00" x2="508.00" y2="492.00" stroke="#D4A853"/>
     \\<line class="seg" x1="508.00" y1="492.00" x2="348.00" y2="172.00" stroke="#D97757"/>
-    \\<line class="seg" x1="348.00" y1="172.00" x2="508.00" y2="172.00" stroke="#58B8F0"/>
+    \\<line class="seg" x1="348.00" y1="172.00" x2="508.00" y2="172.00" stroke="#B388EB"/>
     \\<line class="seg" x1="508.00" y1="172.00" x2="348.00" y2="332.00" stroke="#D4A853"/>
     \\</g>
     \\<g class="marks">
     \\<polygon class="mark" points="188.00,317.60 192.03,327.97 202.40,332.00 192.03,336.03 188.00,346.40 183.97,336.03 173.60,332.00 183.97,327.97" fill="#D4A853"/>
     \\<polygon class="mark" points="508.00,477.60 522.40,492.00 508.00,506.40 493.60,492.00" fill="#D4A853"/>
     \\<circle class="mark" cx="348.00" cy="172.00" r="14.40" fill="none" stroke="#D97757" stroke-width="1.50"/>
-    \\<circle class="mark" cx="508.00" cy="172.00" r="14.40" fill="#58B8F0"/>
+    \\<circle class="mark" cx="508.00" cy="172.00" r="14.40" fill="#B388EB"/>
     \\<polygon class="mark" points="348.00,317.60 362.40,332.00 348.00,346.40 333.60,332.00" fill="none" stroke="#D4A853" stroke-width="1.50"/>
     \\</g>
     \\<g class="legend">
@@ -371,8 +371,8 @@ const golden_svg =
     \\<text x="92.00" y="652.00" font-size="12.00" fill="#EAE4D3">archon</text>
     \\<line x1="180.00" y1="648.00" x2="204.00" y2="648.00" stroke="#D97757"/>
     \\<text x="212.00" y="652.00" font-size="12.00" fill="#EAE4D3">claude</text>
-    \\<line x1="300.00" y1="648.00" x2="324.00" y2="648.00" stroke="#58B8F0"/>
-    \\<text x="332.00" y="652.00" font-size="12.00" fill="#EAE4D3">agy</text>
+    \\<line x1="300.00" y1="648.00" x2="324.00" y2="648.00" stroke="#B388EB"/>
+    \\<text x="332.00" y="652.00" font-size="12.00" fill="#EAE4D3">custom</text>
     \\</g>
     \\<g class="legend" stroke-width="2.00">
     \\<circle class="legend-mark" cx="65.00" cy="674.00" r="5.00" fill="#EAE4D3"/>

@@ -33,13 +33,6 @@ test "summon, status and asks from the CLI" {
     try testing.expectEqual(@as(u8, 0), st.code);
     try expectHas(st.out, "\u{25C6} Sabaoth \u{00B7} working");
 
-    const agy_s = try testkit.runExe(arena, &d, &.{ "summon", "Iao", "--goal", "neon", "--cwd", "C:\\w", "--agent", "agy", "--level", "xhigh" }, .{});
-    try testing.expectEqual(@as(u8, 0), agy_s.code);
-    try testing.expectEqualStrings("Summoned Iao (iao).\n", agy_s.out);
-    const st2 = try testkit.runExe(arena, &d, &.{"status"}, .{});
-    try testing.expectEqual(@as(u8, 0), st2.code);
-    try expectHas(st2.out, "\u{25C6} Iao \u{2726} \u{00B7} working");
-
     const asks = try testkit.runExe(arena, &d, &.{"asks"}, .{});
     try testing.expectEqual(@as(u8, 0), asks.code);
     try testing.expectEqualStrings("No open asks.\n", asks.out);

@@ -2,10 +2,10 @@
 //!
 //! sink().run only copies {agent, mode, token hash} into the Launcher's queue; the token itself
 //! is never kept. One worker thread runs each job: a snapshot of the agent, the gate, the
-//! adapter files, the brief, the agy workspace copy, the argv, then openAgentTab with retries.
+//! adapter files, the brief, the argv, then openAgentTab with retries.
 //! A launch that can't get a tab becomes gone, so its agent is lost, never stuck starting.
-//! start() first runs the boot rule (unbound agents that expect a process become gone) and one
-//! sweep of the agy workspace copies, on the caller's thread, before HTTP serves.
+//! start() first runs the boot rule (unbound agents that expect a process become gone),
+//! on the caller's thread, before HTTP serves.
 
 const std = @import("std");
 const rt = @import("../rt.zig");
@@ -26,7 +26,6 @@ const brief = @import("brief.zig");
 const files = @import("files.zig");
 const configs = @import("configs.zig");
 const roles = @import("roles.zig");
-const trust = @import("trust.zig");
 const config = @import("../config.zig");
 const verify = @import("../server/verify.zig");
 
@@ -55,11 +54,8 @@ pub fn rexOpener(sink: *sink_mod.RexSink) Opener {
 pub const Options = struct {
     /// Delay before each open attempt (call 7).
     attempts_ms: []const u32 = &.{ 0, 2000, 5000 },
-    sweep_ms: u32 = 30_000,
     /// PLEROMA_ARCHON_ARGV (call 6).
     archon_argv: ?[]const []const u8 = null,
-    /// Keep a workspace copy this long after its last agy Familiar left the live states (call 1).
-    keep_ms: i64 = 60_000,
     /// Optional environment override for config resolution (defaults to rt.env()).
     env: ?*const std.process.Environ.Map = null,
 };
@@ -116,9 +112,6 @@ pub const Launcher = struct {
     /// Set under q_mutex as the worker returns, with idle_cond broadcast: stopFor waits on it.
     exited: bool = false,
 
-    /// Guards agy-workspaces.json: the worker and sweepOnce both touch it.
-    ws_mutex: Mutex = .init,
-
     pub fn init(gpa: Allocator, hub: *Hub, opener: Opener, exes: recipe.Exes, data: []const u8, logger: Log, opts: Options) !Launcher {
         const data_copy = try gpa.dupe(u8, data);
         errdefer gpa.free(data_copy);
@@ -138,11 +131,10 @@ pub const Launcher = struct {
         return .{ .ctx = self, .run = runEffect };
     }
 
-    /// On the caller's thread: the unbound rule (call 7) and one sweep; then starts the worker.
+    /// On the caller's thread: the unbound rule (call 7); then starts the worker.
     /// serve calls it before HTTP serves, so no new launch can race the boot rule.
     pub fn start(self: *Launcher) !void {
         self.boot();
-        self.sweepOnce();
         self.worker = try std.Thread.spawn(.{}, workerLoop, .{self});
     }
 
@@ -200,58 +192,6 @@ pub const Launcher = struct {
         self.q_mutex.lockUncancelable(io);
         defer self.q_mutex.unlock(io);
         return self.queue.items.len;
-    }
-
-    /// One sweep of the agy workspace copies (call 1), on the caller's thread.
-    pub fn sweepOnce(self: *Launcher) void {
-        const io = rt.io();
-        self.ws_mutex.lockUncancelable(io);
-        defer self.ws_mutex.unlock(io);
-        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-        defer arena_state.deinit();
-        const a = arena_state.allocator();
-        const list = files.loadWorkspaces(a, io, self.data) catch |err| return self.logger.write(.warn, "launch: can't read agy-workspaces.json: {t}", .{err});
-        if (list.len == 0) return;
-        const Q = struct { list: []const []const u8, now: i64, keep_ms: i64 };
-        const keep = self.hub.query([]const bool, a, Q{ .list = list, .now = self.now(), .keep_ms = self.opts.keep_ms }, struct {
-            fn f(q: Q, ar: Allocator, st: *const State) anyerror![]const bool {
-                const out = try ar.alloc(bool, q.list.len);
-                for (q.list, out) |cwd, *k| {
-                    k.* = false;
-                    for (st.agents()) |ag| {
-                        if (ag.kind != .agy or !trust.samePath(ag.cwd, cwd)) continue;
-                        const live = switch (ag.role) {
-                            .familiar => model.isLiveFamiliar(ag.state),
-                            .archon => model.isLiveArchon(ag.state),
-                            .aeon => model.isLiveAeon(ag.state),
-                        };
-                        if (live or q.now - ag.state_since_ms < q.keep_ms) {
-                            k.* = true;
-                            break;
-                        }
-                    }
-                }
-                return out;
-            }
-        }.f) catch |err| return self.logger.write(.warn, "launch: sweep: {t}", .{err});
-        var left: std.ArrayList([]const u8) = .empty;
-        for (list, keep) |cwd, k| {
-            if (k) {
-                left.append(a, cwd) catch return;
-                continue;
-            }
-            if (files.removeWorkspacePlugin(io, cwd)) {
-                self.logger.write(.info, "launch: removed the agy plugin copy in {s}", .{cwd});
-            } else |err| switch (err) {
-                error.FileNotFound => {},
-                else => {
-                    self.logger.write(.warn, "launch: can't remove the agy plugin copy in {s}: {t}", .{ cwd, err });
-                    left.append(a, cwd) catch return;
-                },
-            }
-        }
-        if (left.items.len == list.len) return;
-        files.saveWorkspaces(a, io, self.data, left.items) catch |err| self.logger.write(.warn, "launch: can't write agy-workspaces.json: {t}", .{err});
     }
 
     // ---- the boot rule -----------------------------------------------------
@@ -312,22 +252,10 @@ pub const Launcher = struct {
 
     fn workerLoop(self: *Launcher) void {
         const io = rt.io();
-        var since_sweep: i64 = 0;
-        var last = monoMs();
         while (true) {
             self.q_mutex.lockUncancelable(io);
             while (self.queue.items.len == 0 and !self.isStopping()) {
-                const t = monoMs();
-                since_sweep += t - last;
-                last = t;
-                // sweep_ms 0 turns the timer off (only start's sweep runs).
-                if (self.opts.sweep_ms == 0) {
-                    self.q_cond.waitUncancelable(io, &self.q_mutex);
-                    continue;
-                }
-                if (since_sweep >= self.opts.sweep_ms) break;
-                const wait_ms: i64 = @as(i64, self.opts.sweep_ms) - since_sweep;
-                self.q_cond.waitTimeout(io, &self.q_mutex, .{ .duration = .{ .raw = .fromMilliseconds(@max(1, wait_ms)), .clock = .awake } }) catch {};
+                self.q_cond.waitUncancelable(io, &self.q_mutex);
             }
             if (self.isStopping()) {
                 self.exited = true;
@@ -335,25 +263,17 @@ pub const Launcher = struct {
                 self.q_mutex.unlock(io);
                 return;
             }
-            const job: ?Job = if (self.queue.items.len > 0) self.queue.orderedRemove(0) else null;
+            const job = self.queue.orderedRemove(0);
             self.busy = true;
             self.q_mutex.unlock(io);
 
-            if (job) |j| {
-                self.runJob(j);
-                j.free(self.gpa);
-            } else {
-                since_sweep = 0;
-                self.sweepOnce();
-            }
+            self.runJob(job);
+            job.free(self.gpa);
 
             self.q_mutex.lockUncancelable(io);
             self.busy = false;
             if (self.queue.items.len == 0) self.idle_cond.broadcast(io);
             self.q_mutex.unlock(io);
-            const t = monoMs();
-            since_sweep += t - last;
-            last = t;
         }
     }
 
@@ -414,7 +334,7 @@ pub const Launcher = struct {
         return true;
     }
 
-    /// The adapter files, the brief (start and fresh), the agy record and copy; then the argv.
+    /// The adapter files, the brief (start and fresh); then the argv.
     fn prepare(self: *Launcher, a: Allocator, snap: Snap, mode: model.LaunchMode) ![]const []const u8 {
         const io = rt.io();
         const dirs: recipe.Dirs = .{ .data = self.data, .shared = self.shared };
@@ -449,15 +369,9 @@ pub const Launcher = struct {
             };
             _ = try files.writeBrief(a, io, self.shared, snap.a.id, bytes);
         }
-        if (snap.a.kind == .agy) {
-            try self.record(a, snap.a.cwd);
-            try files.writeWorkspacePlugin(io, snap.a.cwd, try configs.agyPluginFiles(a, self.exes.pleroma));
-        }
         const archon_skill = config.resolveArchonSkill(env, cfg);
-        const agy_prefix = config.resolveAgyModelPrefix(env, cfg);
         return recipe.argvWith(a, self.exes, dirs, snap.a, mode, self.opts.archon_argv, .{
             .archon_skill = if (archon_skill.len > 0) archon_skill else null,
-            .agy_model_prefix = agy_prefix,
             .custom_harness = custom_spec,
         });
     }
@@ -474,19 +388,6 @@ pub const Launcher = struct {
         const sub = try std.fmt.allocPrint(a, "adapters/claude/aeon-{s}-review.json", .{snap.a.id});
         const bytes = try configs.claudeSettingsWith(a, .aeon, self.exes.pleroma, self.shared, &.{folder});
         _ = try files.writeIfChanged(rt.io(), dir, sub, bytes);
-    }
-
-    /// Adds cwd to agy-workspaces.json before its copy is written (call 1).
-    fn record(self: *Launcher, a: Allocator, cwd: []const u8) !void {
-        const io = rt.io();
-        self.ws_mutex.lockUncancelable(io);
-        defer self.ws_mutex.unlock(io);
-        const list = try files.loadWorkspaces(a, io, self.data);
-        for (list) |have| if (trust.samePath(have, cwd)) return;
-        const more = try a.alloc([]const u8, list.len + 1);
-        @memcpy(more[0..list.len], list);
-        more[list.len] = cwd;
-        try files.saveWorkspaces(a, io, self.data, more);
     }
 
     /// A final failure: the launch file goes (no token left on disk) and the agent becomes gone,
@@ -526,13 +427,11 @@ pub const Launcher = struct {
                         .kind = ag.kind,
                         .harness = if (ag.harness) |h| try ar.dupe(u8, h) else null,
                         .archon_id = try ar.dupe(u8, archon_id),
-                        .level = ag.level,
                         .model = if (ag.model) |m| try ar.dupe(u8, m) else null,
                         .effort = ag.effort,
                         .worktree = ag.worktree,
                         .cwd = try ar.dupe(u8, ag.cwd),
                         .session_id = if (ag.session_id) |s| try ar.dupe(u8, s) else null,
-                        .conversation_id = if (ag.conversation_id) |c| try ar.dupe(u8, c) else null,
                         .billing = ag.billing,
                         .review = if (review) |rv| rv.path else null,
                         .author_dir = try reviewFolder(ar, st, ag),
@@ -560,10 +459,6 @@ pub const Launcher = struct {
             left -= step;
         }
         return !self.isStopping();
-    }
-
-    fn now(self: *Launcher) i64 {
-        return self.hub.clock.nowFn(self.hub.clock.ctx);
     }
 
     fn isStopping(self: *const Launcher) bool {

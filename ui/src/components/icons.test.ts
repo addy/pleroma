@@ -6,7 +6,7 @@ import { toneOf } from "../format";
 const cp = (g: string) => g.codePointAt(0)!;
 // Verified present in Rex's built-in Symbols Nerd Font 3.4.0 on 2026-11-29 (the spec's table).
 // A glyph outside this list (e.g. cod-claude, U+EC82, 3.5+) is a deliberate change to this test.
-const NERD_3_4_0 = new Set([0xF06C4, 0xF0AE2, 0xF1738, 0xF14DE, 0xF0493, 0xF051F, 0xF0176, 0xF0208, 0xF0029,
+const NERD_3_4_0 = new Set([0xF06C4, 0xF1738, 0xF14DE, 0xF0493, 0xF051F, 0xF0176, 0xF0208, 0xF0029,
   0xF03E5, 0xF04B2, 0xF05E0, 0xF0159, 0xF003C, 0xF02D7, 0xF0E47, 0xF0318, 0xF031A, 0xF0319, 0xF08C9, 0xF039E,
   0xF029B, 0xF023C, 0xF00C0, 0xF0222, 0xF1741, 0xF0B2F, 0xF0143, 0xF0140, 0xF01EE, 0xE0B0, 0xE0B6, 0xE0B4]);
 
@@ -30,7 +30,6 @@ test("states", () => {
 
 test("engines", () => {
   expect(engineIcon("claude")).toEqual({ glyph: String.fromCodePoint(0xF06C4), color: kameaPalette.ember });
-  expect(engineIcon("agy")).toEqual({ glyph: String.fromCodePoint(0xF0AE2), color: kameaPalette.starlight });
 });
 
 test("ask tags", () => {

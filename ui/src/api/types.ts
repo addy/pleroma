@@ -1,10 +1,10 @@
 // Wire types for the Pleroma HTTP API (P2 "Reference: the HTTP API").
 // Enum-like fields are plain strings, so a word this build doesn't know still shows.
 
-export type AgentKind = "claude" | "agy" | "custom" | (string & {});
+export type AgentKind = "claude" | "custom" | (string & {});
 
 export interface Familiar {
-  id: string; name: string; kind: AgentKind; level: string | null;
+  id: string; name: string; kind: AgentKind;
   harness?: string | null; glyph?: string | null;
   state: string; state_since_ms: number; unread: number; rex_session: string | null; rex_window: string | null;
   billing?: string; api_cost_usd?: number;
@@ -13,7 +13,7 @@ export interface Familiar {
 }
 export interface CodexEntry { seq: number; ts: number; agent: string; kind: string; text: string }
 export interface Archon {
-  id: string; name: string; kind?: AgentKind; level?: string | null;
+  id: string; name: string; kind?: AgentKind;
   harness?: string | null; glyph?: string | null;
   goal: string | null; state: string; state_since_ms: number; unread: number;
   rex_session: string | null; rex_window: string | null; familiars: Familiar[]; codex: CodexEntry[];
@@ -28,7 +28,7 @@ export interface StateView { seq: number; archons: Archon[]; asks: Ask[]; aeons?
 export interface JumpReply { jumped: boolean; session: string | null; message: string }
 export interface CommandReply { events: unknown[]; names: Record<string, string> }
 export type UserCommand =
-  | { summon: { name?: string; goal: string; cwd: string; agent?: string; harness?: string; level?: string } } | { wake: { archon: string } } | { wake_aeon: { aeon: string } }
+  | { summon: { name?: string; goal: string; cwd: string; agent?: string; harness?: string } } | { wake: { archon: string } } | { wake_aeon: { aeon: string } }
   | { sleep: { archon?: string } } | { retire: { archon: string; summary?: string } }
   | { pause: { familiar: string } } | { resume: { familiar: string } }
   | { answer: { ask: number; text: string } } | { dismiss: { ask: number } };

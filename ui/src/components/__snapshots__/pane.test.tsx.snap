@@ -8,7 +8,7 @@ exports[`the sketch at 120x30 1`] = `
 ╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH ────────────────────────────────────────────────────────╮
 │ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ 󰣉 ship the login redesign                                          │
 │ ├ 󰛄 fix-auth  󰒓 working                        ││ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware        │
-│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
+│ └ 󰛄 tests     󰔟 waiting     󰇮1                 ││ 󰛄 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
 │ 󰛄 Iao         󰔟 waiting   2 fam                ││ codex                                                              │
 │ ├ 󰛄 schema    󰒓 working                        ││  12:04  󰎞 note       needs fix-auth's middleware first             │
 │ └ 󰛄 docs      󰒓 working                        ││  12:03  󰎞 note       editing the session middleware                │
@@ -42,7 +42,7 @@ exports[`without the module the pane draws as pane-icons drew it 1`] = `
 ╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH ────────────────────────────────────────────────────────╮
 │ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ 󰣉 ship the login redesign                                          │
 │ ├ 󰛄 fix-auth  󰒓 working                        ││ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware        │
-│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
+│ └ 󰛄 tests     󰔟 waiting     󰇮1                 ││ 󰛄 tests     󰔟 waiting    6m  needs fix-auth's middleware first     │
 │ 󰛄 Iao         󰔟 waiting   2 fam                ││ codex                                                              │
 │ ├ 󰛄 schema    󰒓 working                        ││  12:04  󰎞 note       needs fix-auth's middleware first             │
 │ └ 󰛄 docs      󰒓 working                        ││  12:03  󰎞 note       editing the session middleware                │
@@ -76,7 +76,7 @@ exports[`without the module the pane draws as pane-icons drew it 2`] = `
 ╭─ ARCHONS ────────────────────────────────────────────────────────────────────╮
 │ 󰛄 Sabaoth     󱜸 asking    2 fam                                              │
 │ ├ 󰛄 fix-auth  󰒓 working                                                      │
-│ └ 󰫢 tests     󰔟 waiting     󰇮1                                               │
+│ └ 󰛄 tests     󰔟 waiting     󰇮1                                               │
 │ 󰛄 Iao         󰔟 waiting   2 fam                                              │
 │ ├ 󰛄 schema    󰒓 working                                                      │
 │ └ 󰛄 docs      󰒓 working                                                      │
@@ -86,7 +86,7 @@ exports[`without the module the pane draws as pane-icons drew it 2`] = `
 ╭─ 󰛄 SABAOTH ──────────────────────────────────────────────────────────────────╮
 │ 󰣉 ship the login redesign                                                    │
 │ 󰛄 fix-auth  󰒓 working   14m  editing the session middleware                  │
-│ 󰫢 tests     󰔟 waiting    6m  needs fix-auth's middleware first               │
+│ 󰛄 tests     󰔟 waiting    6m  needs fix-auth's middleware first               │
 │ codex                                                                        │
 │  12:04  󰎞 note       needs fix-auth's middleware first                       │
 │  12:03  󰎞 note       editing the session middleware                          │
@@ -104,7 +104,7 @@ exports[`without the module the pane draws as pane-icons drew it 3`] = `
 ╭─ ARCHONS ────────────────────────────────────╮
 │ 󰛄 Sabaoth     󱜸 asking    2 fam              │
 │ ├ 󰛄 fix-auth  󰒓 working                      │
-│ └ 󰫢 tests     󰔟 waiting     󰇮1               │
+│ └ 󰛄 tests     󰔟 waiting     󰇮1               │
 │ 󰛄 Iao         󰔟 waiting   2 fam              │
 │ ├ 󰛄 schema    󰒓 working                      │
 │ └ 󰛄 docs      󰒓 working                      │
@@ -138,7 +138,7 @@ exports[`kamea view at 120x30 from contract K fixture 1`] = `
 ╭─ ARCHONS ──────────────────────────────────────╮╭─ 󰛄 SABAOTH · KAMEA ────────────────────────────────────────────────╮
 │ 󰛄 Sabaoth     󱜸 asking    2 fam                ││ saturn 3×3 · magic 15 · r90 · cast (os_fallback)                   │
 │ ├ 󰛄 fix-auth  󰒓 working                        ││                                                                    │
-│ └ 󰫢 tests     󰔟 waiting     󰇮1                 ││  8   3•  4•  │ ████ 2                                              │
+│ └ 󰛄 tests     󰔟 waiting     󰇮1                 ││  8   3•  4•  │ ████ 2                                              │
 │ 󰛄 Iao         󰔟 waiting   2 fam                ││  1• ‹5›• 9   │ ·    0                                              │
 │ ├ 󰛄 schema    󰒓 working                        ││  6   7  (2)• │ ██   1                                              │
 │ └ 󰛄 docs      󰒓 working                        ││  ·   ·   █   cols                                                  │
@@ -148,7 +148,7 @@ exports[`kamea view at 120x30 from contract K fixture 1`] = `
 │                                                ││ ‹5› Ship the smallest slice that proves the idea.                  │
 │                                                ││ (2) Stop polishing what nobody reads.                              │
 │                                                ││                                                                    │
-│                                                ││ sigil · ‹a› attractor · (v) void · • archon • claude • agy         │
+│                                                ││ sigil · ‹a› attractor · (v) void · • archon • claude • custom      │
 │                                                ││                                                                    │
 │                                                ││                                                                    │
 │                                                ││                                                                    │

@@ -193,7 +193,6 @@ test "the next steps run the installed exe, and say when its folder isn't on PAT
     if (platform.is_windows) {
         const to = "C:\\Users\\a\\.local\\bin";
         const steps = "\nnext:\n" ++
-            "  \"C:\\Users\\a\\.local\\bin\\pleroma.exe\" agy-plugin --install\n" ++
             "  \"C:\\Users\\a\\.local\\bin\\pleroma.exe\" doctor\n" ++
             "  \"C:\\Users\\a\\.local\\bin\\pleroma.exe\" up\n";
         const off_path = "\nC:\\Users\\a\\.local\\bin isn't on PATH; add it to run pleroma by name.\n";
@@ -204,7 +203,6 @@ test "the next steps run the installed exe, and say when its folder isn't on PAT
     } else {
         const to = "/Users/a/.local/bin";
         const steps = "\nnext:\n" ++
-            "  \"/Users/a/.local/bin/pleroma\" agy-plugin --install\n" ++
             "  \"/Users/a/.local/bin/pleroma\" doctor\n" ++
             "  \"/Users/a/.local/bin/pleroma\" up\n";
         const off_path = "\n/Users/a/.local/bin isn't on PATH; add it to run pleroma by name:\n  export PATH=\"$HOME/.local/bin:$PATH\"\n";

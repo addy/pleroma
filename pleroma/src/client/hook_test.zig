@@ -74,7 +74,6 @@ fn expectInert(r: Result, expected: []const u8) !void {
 }
 
 const claude_events = [_][]const u8{ "pre-tool", "post-tool", "stop", "prompt" };
-const agy_events = [_][]const u8{ "pre-tool", "post-tool", "stop", "pre-invocation", "post-invocation", "session-start" };
 
 test "with PLEROMA_AGENT unset every event prints its inert output" {
     var tmp = testing.tmpDir(.{});
@@ -88,10 +87,6 @@ test "with PLEROMA_AGENT unset every event prints its inert output" {
     for (claude_events) |e| {
         const want = hooks.inertOutput(.claude, hooks.parseEvent(.claude, e).?);
         try expectInert(try runHook(arena, &tmp, "claude", e, .{ .data = absent }), want);
-    }
-    for (agy_events) |e| {
-        const want = hooks.inertOutput(.agy, hooks.parseEvent(.agy, e).?);
-        try expectInert(try runHook(arena, &tmp, "agy", e, .{ .data = absent }), want);
     }
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "absent", .{}));
     // An unknown pair prints nothing and exits 0.
@@ -113,14 +108,10 @@ test "with PLEROMA_AGENT unset a hook reads no server.json and opens no socket" 
         const want = hooks.inertOutput(.claude, hooks.parseEvent(.claude, e).?);
         try expectInert(try runHook(arena, &tmp, "claude", e, .{ .data = root }), want);
     }
-    for (agy_events) |e| {
-        const want = hooks.inertOutput(.agy, hooks.parseEvent(.agy, e).?);
-        try expectInert(try runHook(arena, &tmp, "agy", e, .{ .data = root }), want);
-    }
     try testing.expect(!tw.connected(500));
 
     // The same wiring with an agent set does connect, so the check can see one.
-    _ = try runHook(arena, &tmp, "agy", "stop", .{ .data = root, .agent = "sabaoth", .token = "t", .wait_ms = 4000 });
+    _ = try runHook(arena, &tmp, "claude", "stop", .{ .data = root, .agent = "sabaoth", .token = "t", .wait_ms = 4000 });
     try testing.expect(tw.connected(500));
 }
 
@@ -132,8 +123,8 @@ test "no server prints the inert output" {
     const arena = arena_state.allocator();
     const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
     const run: Run = .{ .data = root, .agent = "sabaoth", .token = "t" };
-    try expectInert(try runHook(arena, &tmp, "agy", "pre-tool", run), "");
-    try expectInert(try runHook(arena, &tmp, "agy", "stop", run), "{}");
+    try expectInert(try runHook(arena, &tmp, "claude", "pre-tool", run), "");
+    try expectInert(try runHook(arena, &tmp, "claude", "stop", run), "");
 }
 
 test "a stalled server prints the inert output within 3 s" {
@@ -150,8 +141,8 @@ test "a stalled server prints the inert output within 3 s" {
     const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
 
     const start = std.Io.Timestamp.now(io, .awake);
-    const r = try runHook(arena, &tmp, "agy", "stop", .{ .data = root, .agent = "sabaoth", .token = "t", .wait_ms = 3000 });
-    try expectInert(r, "{}");
+    const r = try runHook(arena, &tmp, "claude", "stop", .{ .data = root, .agent = "sabaoth", .token = "t", .wait_ms = 3000 });
+    try expectInert(r, "");
     try testing.expect(start.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds() < 3000);
 }
 

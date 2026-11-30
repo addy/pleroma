@@ -196,7 +196,7 @@ pub fn ignoreConsoleInterrupts() void {
         _ = win32.SetConsoleCtrlHandler(&win32.onConsoleCtrl, .TRUE);
     } else {
         // A caught empty handler, NOT SIG_IGN: POSIX resets caught handlers to SIG_DFL
-        // across execve, so Ctrl+C still reaches interactive agent TUIs (Claude/agy/etc.).
+        // across execve, so Ctrl+C still reaches interactive agent TUIs (Claude, Copilot, etc.).
         var empty_mask: std.c.sigset_t = undefined;
         _ = std.c.sigemptyset(&empty_mask);
         var act: std.c.Sigaction = .{

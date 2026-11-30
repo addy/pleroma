@@ -42,10 +42,6 @@ export function defaultHarnessesView(): HarnessesView {
         glyph: "", description: "Claude Code (native hooks & MCP)", command: ["claude"],
       },
       {
-        name: "agy", builtin: true, preset: false, enabled: true, available: true,
-        glyph: "✦", description: "Antigravity CLI (native hooks & MCP)", command: ["agy"],
-      },
-      {
         name: "copilot", builtin: false, preset: true, enabled: false, available: true,
         glyph: "◈", description: "GitHub Copilot CLI",
         command: ["copilot", "--allow-all-tools", "--additional-mcp-config", "{mcp_json}", "--add-dir", "{shared}", "-i", "{prompt}"],
@@ -59,11 +55,6 @@ export function defaultHarnessesView(): HarnessesView {
         name: "opencode", builtin: false, preset: true, enabled: false, available: false,
         glyph: "⬡", description: "OpenCode CLI",
         command: ["opencode", "{cwd}", "-p", "{prompt}"],
-      },
-      {
-        name: "gemini", builtin: false, preset: true, enabled: false, available: false,
-        glyph: "✧", description: "Gemini CLI",
-        command: ["gemini", "-i", "{prompt}"],
       },
     ],
   };

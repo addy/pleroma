@@ -41,7 +41,6 @@ pub fn agentKind(st: *const State, b: Board, agent_id: []const u8) replay.AgentK
     const a = st.get(agent_id) orelse return .claude;
     return switch (a.kind) {
         .claude => .claude,
-        .agy => .agy,
         .custom => .custom,
     };
 }

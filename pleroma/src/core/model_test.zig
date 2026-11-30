@@ -9,7 +9,6 @@ test "title formats each role" {
     const a = arena_state.allocator();
     try t.expectEqualStrings("◆ Sabaoth · asking", try m.title(a, .archon, "Sabaoth", .claude, .asking));
     try t.expectEqualStrings("◇ fix-auth · working", try m.title(a, .familiar, "fix-auth", .claude, .working));
-    try t.expectEqualStrings("◇ tests ✦ · waiting", try m.title(a, .familiar, "tests", .agy, .waiting));
     try t.expectEqualStrings("◆ Iao · sleeping requested", try m.title(a, .archon, "Iao", .claude, .sleeping_requested));
     try t.expectEqualStrings("◆ Sabaoth ◈ · working", try m.title(a, .archon, "Sabaoth", .custom, .working));
     try t.expectEqualStrings("◇ bot ◎ · working", try m.titleWithGlyph(a, .familiar, "bot", .custom, "◎", .working));
@@ -20,12 +19,11 @@ test "billedTitle marks an API Familiar with $" {
     defer arena_state.deinit();
     const a = arena_state.allocator();
     try t.expectEqualStrings("◇ fix-auth $ · working", try m.billedTitle(a, .familiar, "fix-auth", .claude, .api, .working));
-    try t.expectEqualStrings("◇ tests ✦ $ · waiting", try m.billedTitle(a, .familiar, "tests", .agy, .api, .waiting));
+    try t.expectEqualStrings("◇ bot ◈ $ · waiting", try m.billedTitle(a, .familiar, "bot", .custom, .api, .waiting));
     try t.expectEqualStrings(
         try m.title(a, .familiar, "fix-auth", .claude, .working),
         try m.billedTitle(a, .familiar, "fix-auth", .claude, .subscription, .working),
     );
-    try t.expectEqualStrings("◇ tests ✦ · waiting", try m.title(a, .familiar, "tests", .agy, .waiting));
 }
 
 test "validateSlug accepts plain slugs" {
@@ -177,5 +175,5 @@ test "the Aeon list and what an Aeon may be" {
         if (valid) try t.expect(!m.isFinal(s));
     }
     try t.expectEqualStrings("✧ Horos · working", try m.title(a, .aeon, "Horos", .claude, .working));
-    try t.expectEqualStrings("✧ Horos ✦ · idle", try m.title(a, .aeon, "Horos", .agy, .idle));
+    try t.expectEqualStrings("✧ Horos ◈ · idle", try m.title(a, .aeon, "Horos", .custom, .idle));
 }

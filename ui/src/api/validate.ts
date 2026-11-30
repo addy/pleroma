@@ -58,7 +58,7 @@ function familiar(x: unknown, p: string): Familiar {
   const glyph = o["glyph"] === undefined ? undefined : strOrNull(o, "glyph", p);
   return {
     ...(o["review"] === undefined ? {} : { review: strOrNull(o, "review", p) }),
-    id: str(o, "id", p), name: str(o, "name", p), kind: str(o, "kind", p), level: strOrNull(o, "level", p),
+    id: str(o, "id", p), name: str(o, "name", p), kind: str(o, "kind", p),
     ...(harness !== undefined ? { harness } : {}),
     ...(glyph !== undefined ? { glyph } : {}),
     state: str(o, "state", p), state_since_ms: num(o, "state_since_ms", p), unread: num(o, "unread", p),
@@ -82,11 +82,10 @@ function codexEntry(x: unknown, p: string): CodexEntry {
 function archon(x: unknown, p: string): Archon {
   const o = obj(x, p);
   const kind = o["kind"] === undefined ? "claude" : str(o, "kind", p);
-  const level = o["level"] === undefined ? null : strOrNull(o, "level", p);
   const harness = o["harness"] === undefined ? undefined : strOrNull(o, "harness", p);
   const glyph = o["glyph"] === undefined ? undefined : strOrNull(o, "glyph", p);
   return {
-    id: str(o, "id", p), name: str(o, "name", p), kind, level,
+    id: str(o, "id", p), name: str(o, "name", p), kind,
     ...(harness !== undefined ? { harness } : {}),
     ...(glyph !== undefined ? { glyph } : {}),
     goal: strOrNull(o, "goal", p), state: str(o, "state", p),

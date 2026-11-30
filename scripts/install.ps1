@@ -56,14 +56,6 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $installed = Join-Path $InstallDir "pleroma.exe"
 
-if (Get-Command agy -ErrorAction SilentlyContinue) {
-    Write-Host "==> Detected agy - installing Pleroma agy plugin..."
-    & $installed agy-plugin --install
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "agy-plugin install failed; retry with: $installed agy-plugin --install"
-    }
-}
-
 Write-Host "==> Running pleroma doctor..."
 & $installed doctor
 

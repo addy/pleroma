@@ -8,7 +8,6 @@ const types = @import("../kamea/types.zig");
 const square = @import("../kamea/square.zig");
 
 const AgentKind = model.AgentKind;
-const AgyLevel = model.AgyLevel;
 const Effort = model.Effort;
 const AgentState = model.AgentState;
 const AskKind = model.AskKind;
@@ -27,7 +26,6 @@ pub const ArchonSummoned = struct {
     goal: []const u8,
     cwd: []const u8,
     agent: ?AgentKind = null,
-    level: ?AgyLevel = null,
     harness: ?[]const u8 = null,
 };
 pub const FamiliarSpawned = struct {
@@ -35,7 +33,6 @@ pub const FamiliarSpawned = struct {
     archon: []const u8,
     slug: []const u8,
     agent: AgentKind,
-    level: ?AgyLevel = null,
     model: ?[]const u8 = null,
     effort: ?Effort = null,
     worktree: bool = false,
@@ -74,7 +71,8 @@ pub const ReviewFinished = struct { agent: []const u8, round: u32, verdict: mode
 pub const ReviewCancelled = struct { agent: []const u8, round: u32, why: model.CancelReason };
 pub const Launched = struct { agent: []const u8, token_hash: []const u8, session_id: ?[]const u8 = null, mode: LaunchMode };
 pub const StateChanged = struct { agent: []const u8, from: AgentState, to: AgentState, cause: machine.Cause };
-pub const ConversationBound = struct { agent: []const u8, conversation_id: []const u8 };
+/// Read-only placeholder for retired v1 log lines so historical logs keep sequential replay.
+pub const LegacyNoop = struct {};
 /// `instruction` marks a pause or sleep request.
 pub const MailSent = struct { from: []const u8, to: []const u8, text: []const u8, reply_to: ?u64 = null, instruction: bool = false };
 pub const MailRead = struct { agent: []const u8, through: u64 };
@@ -143,7 +141,7 @@ pub const Event = union(enum) {
     familiar_spawned: FamiliarSpawned,
     launched: Launched,
     state_changed: StateChanged,
-    conversation_bound: ConversationBound,
+    legacy_noop: LegacyNoop,
     mail_sent: MailSent,
     mail_read: MailRead,
     ask_opened: AskOpened,
@@ -186,8 +184,49 @@ pub fn decode(arena: std.mem.Allocator, bytes: []const u8) !Line {
         const Probe = struct { v: u32 };
         const probe = std.json.parseFromSliceLeaky(Probe, arena, bytes, .{ .ignore_unknown_fields = true }) catch return err;
         if (probe.v != format_version) return error.UnsupportedVersion;
+        if (decodeLegacy(arena, bytes)) |legacy| return legacy;
         return err;
     };
     if (line.v != format_version) return error.UnsupportedVersion;
     return line;
+}
+
+/// Read-only decoder for historical v1 lines written before Antigravity support was removed:
+/// - `conversation_bound` -> `.legacy_noop` (keeps seq monotonic on replay)
+/// - `archon_summoned` / `familiar_spawned` carrying `"agent":"agy"` and/or `"level"` ->
+///   remapped to `"agent":"custom"` with `"level"` stripped, then parsed strictly.
+fn decodeLegacy(arena: std.mem.Allocator, bytes: []const u8) ?Line {
+    var parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{ .allocate = .alloc_always }) catch return null;
+    if (parsed != .object) return null;
+    const v_val = parsed.object.get("v") orelse return null;
+    if (v_val != .integer or v_val.integer != format_version) return null;
+    const seq_val = parsed.object.get("seq") orelse return null;
+    if (seq_val != .integer or seq_val.integer < 0) return null;
+    const ts_val = parsed.object.get("ts") orelse return null;
+    if (ts_val != .integer) return null;
+    const ev_ptr = parsed.object.getPtr("ev") orelse return null;
+    if (ev_ptr.* != .object or ev_ptr.object.count() != 1) return null;
+    if (ev_ptr.object.get("conversation_bound")) |cb| {
+        if (cb != .object) return null;
+        return .{ .v = format_version, .seq = @intCast(seq_val.integer), .ts = ts_val.integer, .ev = .{ .legacy_noop = .{} } };
+    }
+    var changed = false;
+    for ([_][]const u8{ "archon_summoned", "familiar_spawned" }) |tag| {
+        if (ev_ptr.object.getPtr(tag)) |payload| {
+            if (payload.* != .object) return null;
+            if (payload.object.swapRemove("level")) changed = true;
+            if (payload.object.getPtr("agent")) |ag| {
+                if (ag.* == .string and std.mem.eql(u8, ag.string, "agy")) {
+                    ag.* = .{ .string = "custom" };
+                    changed = true;
+                }
+            }
+        }
+    }
+    if (!changed) return null;
+    const rewritten = std.json.Stringify.valueAlloc(arena, parsed, .{}) catch return null;
+    return std.json.parseFromSliceLeaky(Line, arena, rewritten, .{
+        .allocate = .alloc_always,
+        .ignore_unknown_fields = false,
+    }) catch null;
 }

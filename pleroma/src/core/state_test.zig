@@ -38,7 +38,6 @@ fn spawn(id: []const u8, archon: []const u8, slug: []const u8, kind: @import("mo
         .archon = archon,
         .slug = slug,
         .agent = kind,
-        .level = if (kind == .agy) .high else null,
         .cwd = "C:\\work\\app",
     } };
 }
@@ -47,13 +46,13 @@ fn mail(from: []const u8, to: []const u8, text: []const u8) event.Event {
     return .{ .mail_sent = .{ .from = from, .to = to, .text = text } };
 }
 
-/// Sabaoth, launched, with fix-auth (claude) and tests (agy, high), both launched.
+/// Sabaoth, launched, with fix-auth and tests (claude), both launched.
 const base_events = [_]event.Event{
     summon("sabaoth", "Sabaoth"),
     launched("sabaoth"),
     spawn("sabaoth/fix-auth", "sabaoth", "fix-auth", .claude),
     launched("sabaoth/fix-auth"),
-    spawn("sabaoth/tests", "sabaoth", "tests", .agy),
+    spawn("sabaoth/tests", "sabaoth", "tests", .claude),
     launched("sabaoth/tests"),
 };
 
@@ -88,7 +87,6 @@ test "apply builds agents that queries can see" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    try testing.expectEqual(@as(?@import("model.zig").AgyLevel, .high), st.get("sabaoth/tests").?.level);
     const fams = try st.familiarsOf(arena, "sabaoth");
     try testing.expectEqual(@as(usize, 2), fams.len);
     try testing.expectEqualStrings("sabaoth/fix-auth", fams[0].id);

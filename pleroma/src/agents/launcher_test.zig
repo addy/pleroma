@@ -22,7 +22,7 @@ const Allocator = std.mem.Allocator;
 const State = state_mod.State;
 const sabaoth: routing.Caller = .{ .agent = "sabaoth" };
 
-const exes: recipe.Exes = .{ .pleroma = "C:\\p\\pleroma.exe", .claude = "C:\\c\\claude.exe", .agy = "C:\\g\\agy.exe" };
+const exes: recipe.Exes = .{ .pleroma = "C:\\p\\pleroma.exe", .claude = "C:\\c\\claude.exe" };
 
 /// Holds the thread making a FakeRex call (the Launcher's worker, for openTab) until released.
 const Gate = struct {
@@ -207,13 +207,11 @@ fn recipeAgent(r: *Rig, id: []const u8) !recipe.Agent {
                 .name = try ar.dupe(u8, ag.name),
                 .kind = ag.kind,
                 .archon_id = try ar.dupe(u8, ag.archon orelse ag.id),
-                .level = ag.level,
                 .model = if (ag.model) |m| try ar.dupe(u8, m) else null,
                 .effort = ag.effort,
                 .worktree = ag.worktree,
                 .cwd = try ar.dupe(u8, ag.cwd),
                 .session_id = if (ag.session_id) |s| try ar.dupe(u8, s) else null,
-                .conversation_id = if (ag.conversation_id) |c| try ar.dupe(u8, c) else null,
             };
         }
     }.f);
@@ -245,28 +243,18 @@ test "summon opens the Archon's tab" {
     try testing.expect(r.ts.mlog.contains("launch: sabaoth opened in window:1 (start)"));
 }
 
-test "spawn agy writes the workspace copy" {
+test "spawn writes the familiar's brief with the archon's codex" {
     var r: Rig = undefined;
     try r.init(.{ .attempts_ms = &.{0} }, true);
     defer r.deinit();
     try r.summon();
     try r.ok(sabaoth, .{ .codex_add = .{ .kind = .decision, .text = "use JWT for sessions" } });
     try r.tmp.dir.writeFile(io, .{ .sub_path = "scan.md", .data = "Scan the logs for errors." });
-    try r.ok(sabaoth, .{ .spawn = .{ .slug = "scan", .agent = .agy, .brief_file = try r.path("scan.md") } });
+    try r.ok(sabaoth, .{ .spawn = .{ .slug = "scan", .agent = .claude, .brief_file = try r.path("scan.md") } });
     r.settle();
-
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-    const listed = try @import("files.zig").loadWorkspaces(r.a(), io, r.data);
-    try testing.expectEqual(@as(usize, 1), listed.len);
-    try testing.expectEqualStrings(r.root, listed[0]);
 
     const tabs = try r.tabsFor("sabaoth/scan");
     try testing.expectEqual(@as(usize, 1), tabs.len);
-    var settings_elements: usize = 0;
-    for (tabs[0].argv) |e| {
-        if (std.mem.eql(u8, e, configs.agy_settings_arg)) settings_elements += 1;
-    }
-    try testing.expectEqual(@as(usize, 1), settings_elements);
 
     const b = try r.read("data/shared/briefs/sabaoth~scan.md");
     try testing.expect(std.mem.find(u8, b, "Scan the logs for errors.") != null);
@@ -477,77 +465,6 @@ test "boot marks unbound launches gone" {
     try testing.expect(!r.exists("data/launch/iao.json"));
     try testing.expect(r.ts.mlog.contains("launch: sabaoth/x had no tab at boot; marked gone"));
     try testing.expectEqual(@as(usize, 0), (try r.fake.openTabs(r.a())).len);
-}
-
-test "sweep keeps a copy in use" {
-    var r: Rig = undefined;
-    try r.init(.{ .attempts_ms = &.{0}, .sweep_ms = 1_000_000_000, .keep_ms = 60_000 }, true);
-    defer r.deinit();
-    try r.summon();
-    try r.ok(sabaoth, .{ .spawn = .{ .slug = "x", .agent = .agy } });
-    try r.ok(sabaoth, .{ .spawn = .{ .slug = "y", .agent = .agy } });
-    r.settle();
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-
-    try r.ok(.{ .agent = "sabaoth/x" }, .{ .done = .{ .summary = "x done" } });
-    r.settle();
-    r.launcher.sweepOnce();
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-    // Past x's keep window, y is still live: the copy stays.
-    r.ts.clock.now.store(r.ts.clock.now.load(.acquire) + 60_001, .release);
-    r.launcher.sweepOnce();
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-
-    try r.ok(.{ .agent = "sabaoth/y" }, .{ .done = .{ .summary = "y done" } });
-    r.settle();
-    r.launcher.sweepOnce();
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-
-    r.ts.clock.now.store(r.ts.clock.now.load(.acquire) + 60_001, .release);
-    r.launcher.sweepOnce();
-    try testing.expect(!r.exists(".agents"));
-    try testing.expectEqual(@as(usize, 0), (try @import("files.zig").loadWorkspaces(r.a(), io, r.data)).len);
-    try testing.expect(r.ts.mlog.contains("launch: removed the agy plugin copy in "));
-}
-
-test "the record comes before the copy" {
-    var r: Rig = undefined;
-    try r.init(.{ .attempts_ms = &.{0} }, true);
-    defer r.deinit();
-    try r.summon();
-    r.settle();
-    // A file where the .agents folder would go: the copy can't be written.
-    try r.tmp.dir.writeFile(io, .{ .sub_path = ".agents", .data = "not a folder" });
-    try r.ok(sabaoth, .{ .spawn = .{ .slug = "scan", .agent = .agy } });
-    r.settle();
-
-    const listed = try @import("files.zig").loadWorkspaces(r.a(), io, r.data);
-    try testing.expectEqual(@as(usize, 1), listed.len);
-    try testing.expectEqual(model.AgentState.lost, try r.agentState("sabaoth/scan"));
-}
-
-test "agy archon writes workspace copy and sweep keeps it while live" {
-    var r: Rig = undefined;
-    try r.init(.{ .attempts_ms = &.{0}, .sweep_ms = 1_000_000_000, .keep_ms = 60_000 }, true);
-    defer r.deinit();
-    try r.ok(.user, .{ .summon = .{ .name = "Iao", .goal = "neon", .cwd = r.root, .agent = .agy, .level = .xhigh } });
-    r.settle();
-
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-    const tabs = try r.tabsFor("iao");
-    try testing.expectEqual(@as(usize, 1), tabs.len);
-    try testing.expectEqualStrings("C:\\g\\agy.exe", tabs[0].argv[6]);
-    try testing.expectEqualStrings("gemini-4-neon-xhigh", tabs[0].argv[8]);
-
-    r.ts.clock.now.store(r.ts.clock.now.load(.acquire) + 60_001, .release);
-    r.launcher.sweepOnce();
-    try testing.expect(r.exists(".agents/plugins/pleroma/hooks.json"));
-
-    try r.ok(.user, .{ .retire = .{ .archon = "iao" } });
-    r.settle();
-    r.ts.clock.now.store(r.ts.clock.now.load(.acquire) + 60_001, .release);
-    r.launcher.sweepOnce();
-    try testing.expect(!r.exists(".agents"));
 }
 
 test "a launch's prompt and billing reach the argv" {

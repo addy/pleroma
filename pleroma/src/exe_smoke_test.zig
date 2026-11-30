@@ -133,12 +133,11 @@ test "the API key reaches only api-key's stdout" {
 
     // The switch comes from config.json alone, never from this shell's PLEROMA_API_BILLING.
     const neutral = [_][2][]const u8{.{ "PLEROMA_API_BILLING", "" }};
-    // Doctor finds no real claude, agy or home: it reads only the tmpDir.
+    // Doctor finds no real claude or home: it reads only the tmpDir.
     const no_claude = try std.fs.path.join(a, &.{ d.root, "no-claude", "claude.exe" });
-    const no_agy = try std.fs.path.join(a, &.{ d.root, "no-agy", "agy.exe" });
     const home = try std.fs.path.join(a, &.{ d.root, "home" });
     const local = try std.fs.path.join(a, &.{ d.root, "local" });
-    const doctor_env = [_][2][]const u8{ .{ "PLEROMA_API_BILLING", "" }, .{ "PLEROMA_CLAUDE", no_claude }, .{ "PLEROMA_AGY", no_agy }, .{ "USERPROFILE", home }, .{ "LOCALAPPDATA", local } };
+    const doctor_env = [_][2][]const u8{ .{ "PLEROMA_API_BILLING", "" }, .{ "PLEROMA_CLAUDE", no_claude }, .{ "USERPROFILE", home }, .{ "LOCALAPPDATA", local } };
 
     // 2. serve, agents off, and through its API an Archon, an API Familiar and its reports.
     var serve = try testkit.ServeProc.startEnv(&d, "serve.err", &neutral, &.{});
@@ -216,7 +215,7 @@ test "the API key reaches only api-key's stdout" {
     const shared = try std.fs.path.join(a, &.{ d.data, "shared" });
     try files.writeAdapters(a, io, d.data, shared, exe);
     const fam: recipe.Agent = .{ .id = "sabaoth/paid", .role = .familiar, .name = "paid", .kind = .claude, .archon_id = "sabaoth", .cwd = d.root, .session_id = try sessionOf(a, &d, "sabaoth/paid"), .billing = .api };
-    const exes: recipe.Exes = .{ .pleroma = exe, .claude = no_claude, .agy = no_agy };
+    const exes: recipe.Exes = .{ .pleroma = exe, .claude = no_claude };
     const dirs: recipe.Dirs = .{ .data = d.data, .shared = shared };
     for ([_]@import("core/model.zig").LaunchMode{ .start, .@"resume" }) |mode| {
         const argv = try recipe.argv(a, exes, dirs, fam, mode, null);

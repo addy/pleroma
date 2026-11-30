@@ -41,7 +41,6 @@ const Rig = struct {
         r.env = Map.init(gpa);
         try r.env.put("PLEROMA_EXE", "C:\\p\\pleroma.exe");
         try r.env.put("PLEROMA_CLAUDE", "C:\\c\\claude.exe");
-        try r.env.put("PLEROMA_AGY", "C:\\g\\agy.exe");
         try r.env.put("USERPROFILE", try r.path("home"));
         try r.env.put("HOME", try r.path("home"));
         try r.env.put("LOCALAPPDATA", try r.path("local"));
@@ -104,7 +103,6 @@ test "env picks the exes" {
     defer env.deinit();
     try env.put("PLEROMA_EXE", "C:\\p\\pleroma.exe");
     try env.put("PLEROMA_CLAUDE", "C:\\c\\claude.exe");
-    try env.put("PLEROMA_AGY", "C:\\g\\agy.exe");
     try env.put("PLEROMA_GIT", "D:\\tools\\git.exe");
     try env.put("ProgramFiles", "C:\\PF");
     try testing.expectEqualStrings("D:\\tools\\git.exe", (try agents.exesFromEnv(r.a(), &env)).git);
@@ -166,7 +164,6 @@ test "an exe path a hook command can't hold is logged at startup" {
     var env = Map.init(gpa);
     defer env.deinit();
     try env.put("PLEROMA_CLAUDE", "C:\\c\\claude.exe");
-    try env.put("PLEROMA_AGY", "C:\\g\\agy.exe");
     try env.put("USERPROFILE", try std.fs.path.join(a, &.{ root, "home" }));
     try env.put("HOME", try std.fs.path.join(a, &.{ root, "home" }));
     try env.put("LOCALAPPDATA", try std.fs.path.join(a, &.{ root, "local" }));

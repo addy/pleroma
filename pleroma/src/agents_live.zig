@@ -1,22 +1,17 @@
 //! P4's live script (`zig build live-agents`), never part of `zig build test`. It runs a
 //! scratch serve with agents on, a fake Archon (cmd /k under pleroma exec) that types CLI
-//! lines into its own tab, and real Claude Code and agy Familiars. It touches only the
+//! lines into its own tab, and real Claude Code Familiars. It touches only the
 //! scratch folders below and the pleroma-test-* sessions it creates, and it costs real
-//! Claude and Gemini usage.
+//! Claude usage.
 //!
-//! With PLEROMA_LIVE_AGY_INSTALL=1 it installs its own Pleroma agy plugin and uninstalls it
-//! in a defer (P4 call 14). A failed setup step stops the run; a failed check is recorded
-//! and the run goes on. Checks, notes and timings are written to <scratch>\p4-report.txt
-//! after every step. PLEROMA_LIVE_SCRATCH overrides the scratch folder.
+//! A failed setup step stops the run; a failed check is recorded and the run goes on.
+//! Checks, notes and timings are written to <scratch>\p4-report.txt after every step.
+//! PLEROMA_LIVE_SCRATCH overrides the scratch folder.
 //!
-//! The trust probe (does agy ask to trust a new subfolder of a trusted folder?) runs only
-//! with PLEROMA_LIVE_TRUST_PROBE=1: it leaves agy's trust dialog open for 15 s, and nobody may
-//! answer it, since an answer adds the folder to the user's trustedWorkspaces.
-//!
-//! PLEROMA_LIVE_NUDGE_LOOP=N runs only N rounds of the smoke-claude check (no agy, no
-//! Gemini usage) and writes <scratch>\p6-nudge-report.txt. Each round records what the idle
-//! nudge met: the pane before the code word, the sink's nudge lines, and the prompts Claude
-//! Code took (from its history.jsonl, read only). A stuck round's tab is closed, never typed into.
+//! PLEROMA_LIVE_NUDGE_LOOP=N runs only N rounds of the smoke-claude check and writes
+//! <scratch>\p6-nudge-report.txt. Each round records what the idle nudge met: the pane
+//! before the code word, the sink's nudge lines, and the prompts Claude Code took (from
+//! its history.jsonl, read only). A stuck round's tab is closed, never typed into.
 //!
 //! PLEROMA_LIVE_REAL_ARCHON=1 runs only the P6 rehearsal and writes <scratch>\p6-archon-report.txt:
 //! a real Claude Archon (no PLEROMA_ARCHON_ARGV) spawns one Claude Familiar, asks the user, takes
@@ -32,7 +27,6 @@ const cli = @import("rex/cli.zig");
 const rx = @import("rex/rex.zig");
 const model = @import("core/model.zig");
 const store = @import("server/store.zig");
-const trust = @import("agents/trust.zig");
 const testkit = @import("server/testkit.zig");
 
 const io = std.testing.io;
@@ -49,7 +43,6 @@ const Bound = struct { session: []const u8, window: []const u8, block: []const u
 const Typed = struct { ok: bool, out: []const u8 };
 const Waited = struct { ok: bool, why: []const u8 };
 const LogLine = struct { ms: i64, msg: []const u8 };
-const AgyMode = enum { off, installed, preinstalled };
 
 const Ev = struct { seq: u64 = 0, ts: i64 = 0, ev: std.json.Value = .null };
 const Fam = struct { id: []const u8, state: []const u8, unread: usize = 0 };
@@ -148,13 +141,10 @@ const Live = struct {
     runner: run.ProcessRunner = .{},
     client: cli.RexCli = undefined,
     rex_path: []const u8 = "",
-    agy: []const u8 = "",
     scratch: []const u8 = "",
     exe: []const u8 = "",
     data: []const u8 = "",
     live: []const u8 = "",
-    ws: []const u8 = "",
-    plugin_dir: []const u8 = "",
     report_path: []const u8 = "",
     port: u16 = 0,
     admin: []const u8 = "",
@@ -167,7 +157,6 @@ const Live = struct {
     session: []const u8 = "",
     block: []const u8 = "",
     typed: u32 = 0,
-    spike_off: bool = false,
     serve: ?std.process.Child = null,
     serve_reaped: bool = false,
     /// PLEROMA_LIVE_NUDGE_LOOP: rounds of the nudge loop; 0 runs the whole script.
@@ -186,13 +175,9 @@ const Live = struct {
         };
         self.rex_path = try paths.rexPath(a, env);
         self.client = .{ .runner = self.runner.runner(), .rex_path = self.rex_path };
-        const agy_env = env.get("PLEROMA_AGY") orelse "";
-        self.agy = if (agy_env.len > 0) try a.dupe(u8, agy_env) else try std.fs.path.join(a, &.{ env.get("LOCALAPPDATA") orelse return error.LocalAppDataNotSet, "agy", "bin", "agy.exe" });
         self.exe = try self.path(&.{ "bin", "pleroma-p4.exe" });
         self.data = try self.path(&.{"p4-data"});
         self.live = try self.path(&.{"p4-live"});
-        self.ws = try self.path(&.{"agy-ws"});
-        self.plugin_dir = try self.path(&.{"p4-plugin"});
         self.loops = std.fmt.parseInt(usize, env.get("PLEROMA_LIVE_NUDGE_LOOP") orelse "0", 10) catch 0;
         self.real_archon = std.mem.eql(u8, env.get("PLEROMA_LIVE_REAL_ARCHON") orelse "", "1");
         self.report_path = try self.path(&.{if (self.real_archon) "p6-archon-report.txt" else if (self.loops > 0) "p6-nudge-report.txt" else "p4-report.txt"});
@@ -576,96 +561,7 @@ const Live = struct {
         try cwd.createDirPath(io, self.data);
         try cwd.createDirPath(io, try self.path(&.{ "p4-live", "out" }));
         try cwd.createDirPath(io, try self.path(&.{ "p4-live", "briefs" }));
-        try cwd.createDirPath(io, self.ws);
-        // Only this run's own files in the agy workspace, by name.
-        for ([_][]const u8{ "hello-agy.txt", "count.txt" }) |n| cwd.deleteFile(io, try std.fs.path.join(self.mem(), &.{ self.ws, n })) catch {};
-        self.note("setup: exe {s}, data {s}, Archon folder {s}, agy folder {s}", .{ self.exe, self.data, self.live, self.ws });
-    }
-
-    fn spikePaths(self: *Live) ![2][]const u8 {
-        const on = try std.fs.path.join(self.mem(), &.{ self.ws, ".agents", "plugins", "pleroma-spike" });
-        return .{ on, try std.fmt.allocPrint(self.mem(), "{s}.off", .{on}) };
-    }
-
-    /// P0's leftover workspace plugin is renamed to .off for the run. A killed run may have left
-    /// it renamed already; that's fine.
-    fn spikeOff(self: *Live) !void {
-        const p = try self.spikePaths();
-        if (exists(p[0]) and exists(p[1])) {
-            std.debug.print("both {s} and {s} exist; sort them out by hand first\n", .{ p[0], p[1] });
-            return error.SpikeBothCopies;
-        }
-        if (exists(p[0])) try Dir.cwd().rename(p[0], Dir.cwd(), p[1], io);
-        self.spike_off = exists(p[1]);
-        if (self.spike_off) self.note("setup: {s} is off for the run", .{p[1]});
-    }
-
-    fn spikeOn(self: *Live) void {
-        if (!self.spike_off) return;
-        const p = self.spikePaths() catch return;
-        if (exists(p[1]) and !exists(p[0])) {
-            Dir.cwd().rename(p[1], Dir.cwd(), p[0], io) catch |err| return self.note("teardown: can't restore {s}: {t}", .{ p[0], err });
-            self.note("teardown: restored {s}", .{p[0]});
-        }
-    }
-
-    fn agyRun(self: *Live, args: []const []const u8, ms: u32) !run.Result {
-        var argv: std.ArrayList([]const u8) = .empty;
-        try argv.append(self.mem(), self.agy);
-        try argv.appendSlice(self.mem(), args);
-        return self.runner.runner().run(self.mem(), argv.items, null, ms);
-    }
-
-    /// Whether agy lists a plugin named exactly pleroma; error.AgyListFailed when the listing
-    /// itself fails, so the install path never reads a failure as "not installed".
-    fn agyListed(self: *Live) !bool {
-        const r = self.agyRun(&.{ "plugin", "list", "--json" }, 60_000) catch return error.AgyListFailed;
-        if (r.code != 0) return error.AgyListFailed;
-        var tmp = std.heap.ArenaAllocator.init(page);
-        defer tmp.deinit();
-        return trust.pluginListed(tmp.allocator(), r.stdout, "pleroma");
-    }
-
-    /// Call 14: the run's agy plugin.
-    fn agyPlugin(self: *Live) !AgyMode {
-        const w = try self.runner.runner().run(self.mem(), &.{ self.exe, "agy-plugin", "--out", self.plugin_dir }, null, 30_000);
-        if (w.code != 0) {
-            std.debug.print("pleroma-p4 agy-plugin failed: {s}{s}\n", .{ w.stdout, w.stderr });
-            return error.AgyPluginWriteFailed;
-        }
-        const install = std.mem.eql(u8, rt.env().get("PLEROMA_LIVE_AGY_INSTALL") orelse "", "1");
-        const listed = self.agyListed() catch |err| {
-            std.debug.print("agy plugin list failed, so this run can't tell whether a pleroma plugin is installed: {t}\n", .{err});
-            return err;
-        };
-        if (install) {
-            if (listed) {
-                std.debug.print("A pleroma agy plugin is already listed, so this run won't replace it. Remove it with:\n  agy plugin uninstall pleroma\n", .{});
-                return error.AgyPluginAlreadyListed;
-            }
-            std.debug.print("Installing the run's agy plugin. If this run is interrupted, remove it with:\n  agy plugin uninstall pleroma\n", .{});
-            self.note("agy: if this run is interrupted, remove its plugin with: agy plugin uninstall pleroma", .{});
-            const r = try self.agyRun(&.{ "plugin", "install", self.plugin_dir }, 120_000);
-            if (r.code != 0 or !(self.agyListed() catch false)) {
-                std.debug.print("agy plugin install failed (exit {d}): {s}{s}\n", .{ r.code, r.stdout, r.stderr });
-                if (r.code == 0) _ = self.agyRun(&.{ "plugin", "uninstall", "pleroma" }, 120_000) catch {};
-                return error.AgyPluginInstallFailed;
-            }
-            self.note("agy: installed the run's plugin from {s}", .{self.plugin_dir});
-            return .installed;
-        }
-        if (listed) {
-            self.note("agy: a pleroma plugin is already installed; its hooks run the user's installed pleroma.exe, not {s}", .{self.exe});
-            return .preinstalled;
-        }
-        self.note("agy: no pleroma plugin is listed, so the agy steps are skipped. Install one with \"{s}\" plugin install \"{s}\", or rerun with PLEROMA_LIVE_AGY_INSTALL=1", .{ self.agy, self.plugin_dir });
-        return .off;
-    }
-
-    fn uninstall(self: *Live) void {
-        const r = self.agyRun(&.{ "plugin", "uninstall", "pleroma" }, 120_000) catch |err| return self.note("teardown: agy plugin uninstall failed: {t}", .{err});
-        const still = if (self.agyListed()) |l| (if (l) "yes" else "no") else |_| "unknown (the listing failed)";
-        self.note("teardown: agy plugin uninstall exited {d}; still listed: {s}", .{ r.code, still });
+        self.note("setup: exe {s}, data {s}, Archon folder {s}", .{ self.exe, self.data, self.live });
     }
 
     fn startServe(self: *Live) !void {
@@ -742,11 +638,8 @@ const Live = struct {
         return std.fmt.allocPrint(self.mem(), "briefs\\{s}.md", .{slug});
     }
 
-    fn spawn(self: *Live, slug: []const u8, kind: model.AgentKind, brief_rel: []const u8) !bool {
-        const t = switch (kind) {
-            .claude => try self.archon("spawn", "spawn {s} --agent claude --brief {s}", .{ slug, brief_rel }),
-            .agy => try self.archon("spawn", "spawn {s} --agent agy --cwd \"{s}\" --brief {s}", .{ slug, self.ws, brief_rel }),
-        };
+    fn spawn(self: *Live, slug: []const u8, brief_rel: []const u8) !bool {
+        const t = try self.archon("spawn", "spawn {s} --agent claude --brief {s}", .{ slug, brief_rel });
         return t.ok;
     }
 
@@ -768,27 +661,16 @@ const Live = struct {
         return self.mem().dupe(u8, trim(out.written())) catch "";
     }
 
-    fn countLines(self: *Live, a: Allocator, msg: []const u8) usize {
-        var n: usize = 0;
-        for (self.logLines(a)) |l| {
-            if (std.mem.eql(u8, l.msg, msg)) n += 1;
-        }
-        return n;
-    }
-
-    fn smoke(self: *Live, kind: model.AgentKind) !void {
+    fn smoke(self: *Live) !void {
         const a = self.mem();
-        const slug = switch (kind) {
-            .claude => "smoke-claude",
-            .agy => "smoke-agy",
-        };
+        const slug = "smoke-claude";
         const id = try std.fmt.allocPrint(a, archon_id ++ "/{s}", .{slug});
-        const cwd = if (kind == .claude) self.live else self.ws;
+        const cwd = self.live;
         const tag = try std.fmt.allocPrint(a, "{s}:", .{slug});
-        const brief = try std.fmt.allocPrint(a, "Write the file hello-{t}.txt in your folder with the line hi. Then send your Archon the message \"wrote it\", call pleroma_state with waiting, and end your turn. Your Archon will send you a code word. When it arrives, call pleroma_done with the summary \"done <code word>\".\n", .{kind});
+        const brief = "Write the file hello-claude.txt in your folder with the line hi. Then send your Archon the message \"wrote it\", call pleroma_state with waiting, and end your turn. Your Archon will send you a code word. When it arrives, call pleroma_done with the summary \"done <code word>\".\n";
         const brief_rel = try self.writeBrief(slug, brief);
         const t_spawn = nowMs();
-        if (!try self.spawn(slug, kind, brief_rel)) return self.check(tag, false, "the spawn was refused", .{});
+        if (!try self.spawn(slug, brief_rel)) return self.check(tag, false, "the spawn was refused", .{});
         _ = try self.archon("apple", "send {s} \"Also add a second line, apple, to the file.\"", .{slug});
 
         const wrote = self.waitMail(id, "wrote it", 300_000);
@@ -815,12 +697,12 @@ const Live = struct {
         defer tmp.deinit();
         const ta = tmp.allocator();
         const evs = try self.events(ta);
-        const file_text = readSmall(ta, try std.fmt.allocPrint(ta, "{s}\\hello-{t}.txt", .{ cwd, kind })) orelse "";
+        const file_text = readSmall(ta, try std.fmt.allocPrint(ta, "{s}\\hello-claude.txt", .{cwd})) orelse "";
         self.check(try std.fmt.allocPrint(a, "{s} 1. its file has hi and apple", .{slug}), hasI(file_text, "hi") and hasI(file_text, "apple"), "{s}", .{trim(file_text)});
         const done_mail = mailFrom(evs, id, "banana");
         const done_text = if (done_mail) |m| str(payload(m, "mail_sent").?, "text") else "";
         self.check(try std.fmt.allocPrint(a, "{s} 2. its done summary has banana", .{slug}), done_ok and done_mail != null, "state done: {}; mail: {s}", .{ done_ok, done_text });
-        const want_label = try model.title(ta, .familiar, slug, kind, .working);
+        const want_label = try model.title(ta, .familiar, slug, .claude, .working);
         self.check(try std.fmt.allocPrint(a, "{s} 3. its tab was labelled {s}", .{ slug, want_label }), self.labels.contains(want_label), "labels seen: {d}", .{self.labels.count()});
         self.check(try std.fmt.allocPrint(a, "{s} 4. its tab closed within 40 s of done", .{slug}), if (closed_ms) |ms| ms <= 40_000 else false, "{?d} ms", .{closed_ms});
         const codex_text = readSmall(ta, try std.fmt.allocPrint(ta, "{s}\\shared\\codex\\{s}\\{s}.md", .{ self.data, archon_id, slug })) orelse "";
@@ -831,39 +713,20 @@ const Live = struct {
         };
         const blocked = seqOf(evs, id, "blocked", 0) != null;
         self.check(try std.fmt.allocPrint(a, "{s} 6. no prompt ask, never blocked", .{slug}), prompts == 0 and !blocked, "prompt asks: {d}, blocked: {}", .{ prompts, blocked });
-        const announced = switch (kind) {
-            .claude => try std.fmt.allocPrint(ta, "hook {s} claude post-tool: announced mail through", .{id}),
-            .agy => try std.fmt.allocPrint(ta, "hook {s} agy pre-invocation: announced mail through", .{id}),
-        };
+        const announced = try std.fmt.allocPrint(ta, "hook {s} claude post-tool: announced mail through", .{id});
         self.check(try std.fmt.allocPrint(a, "{s} 7. the log has the hook's announced line", .{slug}), has(self.logText(ta), announced), "{s}", .{announced});
-        self.note("{s} hook counts: {s}", .{ slug, self.hookCounts(ta, id, kind) });
-        if (kind == .agy) {
-            const starts = self.countLines(ta, try std.fmt.allocPrint(ta, "hook {s} agy session-start", .{id}));
-            self.check(try std.fmt.allocPrint(a, "{s} 8. one agy session-start with both plugin copies", .{slug}), starts == 1, "session-start lines: {d}", .{starts});
-            // Table: the first turn had its Pleroma tools when "wrote it" came before the first Stop.
-            const stop_msg = try std.fmt.allocPrint(ta, "hook {s} agy stop", .{id});
-            var first_stop: ?i64 = null;
-            for (self.logLines(ta)) |l| if (first_stop == null and std.mem.eql(u8, l.msg, stop_msg)) {
-                first_stop = l.ms;
-            };
-            const wrote_ts: ?i64 = if (mailFrom(evs, id, "wrote it")) |m| m.ts else null;
-            const first_turn = wrote_ts != null and (first_stop == null or wrote_ts.? <= first_stop.?);
-            self.check("table: agy's first turn has its Pleroma tools (-i kept)", first_turn, "wrote it at {?d}, first stop at {?d}", .{ wrote_ts, first_stop });
-        }
+        self.note("{s} hook counts: {s}", .{ slug, self.hookCounts(ta, id, .claude) });
         self.note("{s} pane at done has the mail glyph: {}", .{ slug, has(pane, "\u{1F4EC}") });
     }
 
-    fn pauseResume(self: *Live, kind: model.AgentKind) !void {
+    fn pauseResume(self: *Live) !void {
         const a = self.mem();
-        const slug = switch (kind) {
-            .claude => "smoke-pause-claude",
-            .agy => "smoke-pause-agy",
-        };
+        const slug = "smoke-pause-claude";
         const id = try std.fmt.allocPrint(a, archon_id ++ "/{s}", .{slug});
-        const cwd = if (kind == .claude) self.live else self.ws;
+        const cwd = self.live;
         const brief = "Write the numbers 1 to 6 to the file count.txt in your folder, one number per line, with one tool call per number. After each number, add a Codex note with pleroma_codex_add that says which number you wrote. When all six are there, call pleroma_done with the summary \"counted\".\n";
         const brief_rel = try self.writeBrief(slug, brief);
-        if (!try self.spawn(slug, kind, brief_rel)) return self.check(slug, false, "the spawn was refused", .{});
+        if (!try self.spawn(slug, brief_rel)) return self.check(slug, false, "the spawn was refused", .{});
 
         const w = self.waitState(id, &.{ "working", "done", "failed", "lost", "blocked" }, 180_000) orelse "timeout";
         if (!std.mem.eql(u8, w, "working")) {
@@ -903,7 +766,7 @@ const Live = struct {
         self.check(try std.fmt.allocPrint(a, "{s}: finished with done", .{slug}), std.mem.eql(u8, d, "done"), "{s}", .{d});
         self.check(try std.fmt.allocPrint(a, "{s}: never lost", .{slug}), seqOf(evs, id, "lost", 0) == null, "", .{});
         const count = readSmall(tmp.allocator(), try std.fmt.allocPrint(tmp.allocator(), "{s}\\count.txt", .{cwd})) orelse "";
-        self.note("{s}: count.txt: {s}; hook counts: {s}", .{ slug, trim(count), self.hookCounts(tmp.allocator(), id, kind) });
+        self.note("{s}: count.txt: {s}; hook counts: {s}", .{ slug, trim(count), self.hookCounts(tmp.allocator(), id, .claude) });
         if (!std.mem.eql(u8, d, "done")) self.settle(id);
         if (b.window.len > 0) self.readInbox();
     }
@@ -970,45 +833,6 @@ const Live = struct {
         self.check("retire: its session was killed", gone != null, "{d} ms after the command", .{nowMs() - t_retire});
         self.session = "";
         self.block = "";
-    }
-
-    fn sweepCheck(self: *Live) void {
-        const p = std.fs.path.join(self.mem(), &.{ self.ws, ".agents", "plugins", "pleroma" }) catch return;
-        const start = nowMs();
-        // The keep is 60 s after the last agy Familiar's state change and the sweep ticks every
-        // 30 s, so the worst case is about 90 s (P6: run 5 waited 75 s and missed the tick).
-        while (nowMs() - start < 100_000 and exists(p)) sleepMs(1000);
-        const spike = self.spikePaths() catch return;
-        self.check("sweep: the agy workspace copy went", !exists(p), "{d} s of waiting; the user's own files kept: {}", .{ @divTrunc(nowMs() - start, 1000), !self.spike_off or exists(spike[1]) });
-    }
-
-    /// Table: does agy ask to trust a new subfolder of a trusted folder? Only with
-    /// PLEROMA_LIVE_TRUST_PROBE=1. agy opens with no prompt (no model turn) in a folder new to
-    /// this run, and is closed unanswered. Nobody may answer its dialog: an answer adds the
-    /// folder to the user's trustedWorkspaces.
-    fn trustProbe(self: *Live) void {
-        if (!std.mem.eql(u8, rt.env().get("PLEROMA_LIVE_TRUST_PROBE") orelse "", "1")) {
-            return self.note("trust probe: skipped. Rerun with PLEROMA_LIVE_TRUST_PROBE=1 to check whether agy asks to trust a new subfolder; its dialog stays open 15 s, and nobody may answer it", .{});
-        }
-        var tmp = std.heap.ArenaAllocator.init(page);
-        defer tmp.deinit();
-        const ta = tmp.allocator();
-        // New each run (a trusted leftover would hide the dialog), and without the word the
-        // screen is searched for.
-        const name = std.fmt.allocPrint(ta, "sub-probe-{d}", .{@divTrunc(nowMs(), 1000)}) catch return;
-        const sub = std.fs.path.join(ta, &.{ self.ws, name }) catch return;
-        Dir.cwd().createDirPath(io, sub) catch {};
-        defer Dir.cwd().deleteDir(io, sub) catch {};
-        const label = std.fmt.allocPrint(ta, "pleroma-test-trust-{d}", .{@divTrunc(nowMs(), 1000)}) catch return;
-        const made = self.rex().newSession(ta, label) catch |err| return self.note("trust probe: no session: {t}", .{err});
-        defer self.rex().killSession(ta, made.session) catch {};
-        std.debug.print("trust probe: agy's trust dialog is open in session {s} for 15 s. Don't answer it.\n", .{label});
-        const tab = self.rex().openTab(ta, made.session, "sub-probe", sub, &.{self.agy}) catch |err| return self.note("trust probe: no tab: {t}", .{err});
-        sleepMs(15_000);
-        const screen = self.rexRaw(ta, &.{ "capture", "-s", made.session, "-b", tab.block, "--trim", "--unwrap" }) catch "";
-        const asked = hasI(screen, "trust");
-        // The screen carries the user's account line; only its last lines go in the report.
-        self.check("table: agy asks to trust a new subfolder of a trusted folder (the exact rule stays)", asked, "folder {s}; screen ends: {s}", .{ name, tail(trim(screen), 200) });
     }
 
     // ---- the nudge loop (PLEROMA_LIVE_NUDGE_LOOP) ----------------------------------
@@ -1096,7 +920,7 @@ const Live = struct {
         const tag = try std.fmt.allocPrint(a, "{s}: done with the code word", .{slug});
         const brief = try std.fmt.allocPrint(a, "Write the file hello-{d}.txt in your folder with the line hi. Then send your Archon the message \"wrote it\", call pleroma_state with waiting, and end your turn. Your Archon will send you a code word. When it arrives, call pleroma_done with the summary \"done <code word>\".\n", .{i});
         const brief_rel = try self.writeBrief(slug, brief);
-        if (!try self.spawn(slug, .claude, brief_rel)) return self.check(tag, false, "the spawn was refused", .{});
+        if (!try self.spawn(slug, brief_rel)) return self.check(tag, false, "the spawn was refused", .{});
         _ = try self.archon("apple", "send {s} \"Also add a second line, apple, to the file.\"", .{slug});
         const wrote = self.waitMail(id, "wrote it", 300_000);
         const b = self.keep(self.boundIn(a, id) orelse Bound{ .session = "", .window = "", .block = "" });
@@ -1287,7 +1111,7 @@ const Live = struct {
     }
 };
 
-test "live: agents (Claude Code and agy, through Rex)" {
+test "live: agents (Claude Code, through Rex)" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     var l: Live = undefined;
     try l.init();
@@ -1313,24 +1137,14 @@ test "live: agents (Claude Code and agy, through Rex)" {
         for (l.checks.items) |c| if (!c.ok) return error.LiveChecksFailed;
         return;
     }
-    try l.spikeOff();
-    defer l.spikeOn();
-    const agy = try l.agyPlugin();
-    defer if (agy == .installed) l.uninstall();
 
     try l.startServe();
     defer l.stopServe();
 
     try l.summon();
-    try l.smoke(.claude);
-    if (agy != .off) try l.smoke(.agy);
-    try l.pauseResume(.claude);
-    if (agy != .off) try l.pauseResume(.agy);
+    try l.smoke();
+    try l.pauseResume();
     try l.sleepWakeRetire();
-    if (agy != .off) {
-        l.sweepCheck();
-        l.trustProbe();
-    }
     l.shutdown();
 
     var failed: usize = 0;

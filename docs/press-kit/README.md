@@ -30,7 +30,7 @@ Seven tones anchor the visual system — echoing the seven classical planets and
 | **Burnished Gold** | `#D4A853` | Pleroma core, Archon hierarchy, celestial astrolabe geometry, Kamea lattice |
 | **Parchment** | `#EAE4D3` | Primary typography, Codex folios, OpenCode & light print surfaces |
 | **Ember** | `#D97757` | Claude Code (`claude`) Familiar accent |
-| **Starlight** | `#58B8F0` | Antigravity (`agy` `✦`) & Google Gemini CLI (`gemini` `✧`) Familiar accent |
+| **Starlight** | `#58B8F0` | Celestial state & info accent |
 | **Amethyst** | `#B388EB` | GitHub Copilot CLI (`copilot` `◈`) & extensible custom CLI harnesses (`seal.zig` custom strokes) |
 | **Verdigris** | `#58B89A` | OpenAI Codex CLI (`codex` `◎`) & harmonic active-state accent |
 
@@ -49,11 +49,9 @@ Pleroma is harness-agnostic. Native harnesses wire hooks and MCP automatically; 
 | Harness | Kind | Sigil | Accent |
 |---|---|---|---|
 | **Claude Code** (`claude`) | Built-in | `◇` | Ember (`#D97757`) |
-| **Antigravity** (`agy`) | Built-in | `✦` | Starlight (`#58B8F0`) |
 | **GitHub Copilot CLI** (`copilot`) | Preset | `◈` | Amethyst (`#B388EB`) |
 | **OpenAI Codex CLI** (`codex`) | Preset | `◎` | Verdigris (`#58B89A`) |
 | **OpenCode CLI** (`opencode`) | Preset | `⬡` | Parchment (`#EAE4D3`) |
-| **Google Gemini CLI** (`gemini`) | Preset | `✧` | Starlight (`#58B8F0`) |
 | **Any Custom CLI** | User-defined | Custom (default `◈`) | Amethyst (`#B388EB`) |
 
 ---
@@ -64,7 +62,7 @@ Pleroma is harness-agnostic. Native harnesses wire hooks and MCP automatically; 
 > Pleroma is a modular, hub-and-spoke agent-orchestration control plane for macOS and Windows that keeps human attention calm while fleets of coding agents — across any CLI harness — ship work.
 
 **Short description:**
-> Built around a standalone Zig control plane with zero runtime dependencies, Pleroma brings clear Hermetic order to multi-agent engineering: long-lived **Archons** own goals and summon task-scoped **Familiars** running Claude Code, Antigravity (`agy`), GitHub Copilot CLI, OpenAI Codex CLI, OpenCode, Gemini CLI, or any custom coding CLI. Every route is hub-enforced, every decision is preserved in an append-only **Codex** (optionally traced onto a planetary **Quantum Kamea** and sealed on completion), every human decision lands in one calm **Ask Queue**, and the UI itself is completely pluggable — from the bundled OpenTUI to embedded browser frontends inside Rex or headless operation.
+> Built around a standalone Zig control plane with zero runtime dependencies, Pleroma brings clear Hermetic order to multi-agent engineering: long-lived **Archons** own goals and summon task-scoped **Familiars** running Claude Code, GitHub Copilot CLI, OpenAI Codex CLI, OpenCode, or any custom coding CLI. Every route is hub-enforced, every decision is preserved in an append-only **Codex** (optionally traced onto a planetary **Quantum Kamea** and sealed on completion), every human decision lands in one calm **Ask Queue**, and the UI itself is completely pluggable — from the bundled OpenTUI to embedded browser frontends inside Rex or headless operation.
 
 **Visual guidance:**
 - Prefer the dark Obsidian (`#0B0D12`) lockup for screens, decks, and social cards; use the Parchment (`#EAE4D3`) lockup for light editorial or print layouts.

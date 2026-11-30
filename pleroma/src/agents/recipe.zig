@@ -6,7 +6,7 @@ const store = @import("../server/store.zig");
 
 const Allocator = std.mem.Allocator;
 
-pub const Exes = struct { pleroma: []const u8, claude: []const u8, agy: []const u8, git: []const u8 = "" };
+pub const Exes = struct { pleroma: []const u8, claude: []const u8, git: []const u8 = "" };
 /// data: the data folder; shared is data/shared.
 pub const Dirs = struct { data: []const u8, shared: []const u8 };
 /// What a recipe needs to know about one agent, copied out of the State.
@@ -20,13 +20,11 @@ pub const Agent = struct {
     harness: ?[]const u8 = null,
     /// The Archon's id: its own for an Archon.
     archon_id: []const u8,
-    level: ?model.AgyLevel = null,
     model: ?[]const u8 = null,
     effort: ?model.Effort = null,
     worktree: bool = false,
     cwd: []const u8,
     session_id: ?[]const u8 = null,
-    conversation_id: ?[]const u8 = null,
     billing: model.Billing = .subscription,
     /// The launch's own prompt (a relaunch's, Ruling 8): the text whatever the mode, in place of the recipe's.
     prompt: ?[]const u8 = null,
@@ -39,8 +37,6 @@ pub const Agent = struct {
 pub const Options = struct {
     /// Optional Claude Archon startup skill (default disabled / null).
     archon_skill: ?[]const u8 = null,
-    /// Model prefix for `agy` agents (default `"gemini-4-neon"`).
-    agy_model_prefix: []const u8 = config.default_agy_model_prefix,
     /// Resolved harness specification when `a.kind == .custom`.
     custom_harness: ?config.HarnessSpec = null,
 };
@@ -51,7 +47,7 @@ pub const aeon_tools = "Read,Grep,Glob";
 /// What an Aeon may not use: Horos reads the packet and reports, and changes nothing. With
 /// aeon_tools this is belt and braces; the tail is what SW's tool list showed beyond it.
 pub const aeon_disallowed_tools = "SendMessage,ListAgents,Agent,Task,NotebookEdit,Edit,Write,Bash,PowerShell,REPL,Workflow,Monitor,Artifact,ArtifactComments,ArtifactData,DesignSync,EnterWorktree,ExitWorktree,CronCreate,CronDelete,CronList,RemoteTrigger,ScheduleWakeup,PushNotification,SendToProject,SendToProjectContext,SendFeedback,WebFetch,WebSearch,TaskStop";
-pub const Error = error{ NoSession, NoConversation, InvalidAgentId, MissingHarness, OutOfMemory };
+pub const Error = error{ NoSession, InvalidAgentId, MissingHarness, OutOfMemory };
 
 fn join(arena: Allocator, parts: []const []const u8) Error![]const u8 {
     return std.fs.path.join(arena, parts) catch return error.OutOfMemory;
@@ -183,19 +179,6 @@ pub fn agentCommandWith(arena: Allocator, exes: Exes, dirs: Dirs, a: Agent, mode
                 if (a.worktree) try out.appendSlice(arena, &.{ "--worktree", a.name });
             }
             try out.appendSlice(arena, &.{ "--", text });
-        },
-        .agy => {
-            try out.append(arena, exes.agy);
-            if (mode == .@"resume") {
-                const conv = a.conversation_id orelse return error.NoConversation;
-                try out.appendSlice(arena, &.{ "--conversation", conv });
-            }
-            const level = @tagName(a.level orelse .high);
-            const prefix = if (opts.agy_model_prefix.len > 0) opts.agy_model_prefix else config.default_agy_model_prefix;
-            const model_arg = std.fmt.allocPrint(arena, "{s}-{s}", .{ prefix, level }) catch return error.OutOfMemory;
-            try out.appendSlice(arena, &.{ "--model", model_arg, "--mode", "auto", "--add-dir", dirs.shared });
-            try out.appendSlice(arena, &.{ "--settings", configs.agy_settings_arg });
-            try out.appendSlice(arena, &.{ "-i", text });
         },
         .custom => {
             const spec = opts.custom_harness orelse return error.MissingHarness;

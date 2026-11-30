@@ -1,6 +1,6 @@
 # Pleroma Configuration & Harnesses Guide
 
-Pleroma is designed to work out of the box with zero configuration on both **macOS** and **Windows**. When you want to customize paths, defaults, optional skills, QRNG entropy, or add new coding agent CLIs (like **GitHub Copilot CLI**, **Codex CLI**, **OpenCode**, or **Gemini CLI**), Pleroma resolves settings in strict precedence order:
+Pleroma is designed to work out of the box with zero configuration on both **macOS** and **Windows**. When you want to customize paths, defaults, optional skills, QRNG entropy, or add new coding agent CLIs (like **GitHub Copilot CLI**, **Codex CLI**, or **OpenCode**), Pleroma resolves settings in strict precedence order:
 
 ```
 CLI flags  >  PLEROMA_* environment variables  >  <data>/config.json  >  OS auto-discovery
@@ -21,7 +21,6 @@ Secrets (agent tokens and optional ANU QRNG API keys) are **never** stored in `c
 | **Rex CLI** | `PATH` (`rex`) → `/Applications/Rex.app/Contents/MacOS/rex` | `%LOCALAPPDATA%\Superlogical\Rex\rex.com` |
 | **Rex `config.ini`** | `~/Library/Application Support/Superlogical/Rex/config.ini` → `~/.config/rex/config.ini` | `%LOCALAPPDATA%\Superlogical\Rex\config.ini` |
 | **Claude Code CLI** | `PATH` (`claude`) → `~/.local/bin/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude` | `PATH` (`claude.exe`) → `%USERPROFILE%\.local\bin\claude.exe` |
-| **Antigravity CLI (`agy`)** | `PATH` (`agy`) → `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy` | `PATH` (`agy.exe`) → `%LOCALAPPDATA%\agy\bin\agy.exe` |
 
 ---
 
@@ -32,7 +31,6 @@ Secrets (agent tokens and optional ANU QRNG API keys) are **never** stored in `c
 | `PLEROMA_DATA` | Override the Pleroma data directory | OS default above |
 | `PLEROMA_REX` | Path to the `rex` binary | Auto-discovered |
 | `PLEROMA_CLAUDE` | Path to the `claude` binary | Auto-discovered |
-| `PLEROMA_AGY` | Path to the `agy` binary | Auto-discovered |
 | `PLEROMA_EXE` | Path to `pleroma` (used in generated hooks/MCP configs) | Current executable |
 | `PLEROMA_UI_EXE` | Path to bundled `pleroma-ui` executable | Beside `pleroma` |
 | `PLEROMA_UI_CMD` | Override UI launch command (e.g. `"ladybird-rex {ui_url}"`) | `<data>/config.json` `"ui"` |
@@ -40,7 +38,6 @@ Secrets (agent tokens and optional ANU QRNG API keys) are **never** stored in `c
 | `PLEROMA_NO_UI` | Set to `1` to skip launching any UI tab on `pleroma up` | Unset |
 | `PLEROMA_DEFAULT_AGENT` | Default harness for `pleroma summon` when `--agent` is omitted | `"claude"` (or first configured default) |
 | `PLEROMA_ARCHON_SKILL` | Optional Claude Code skill slash-prefix prepended to Claude Archon's initial prompt (e.g. `my-skill`) | `""` (disabled) |
-| `PLEROMA_AGY_MODEL_PREFIX` | Model prefix for `agy` level flags (`{prefix}-{level}`) | `"gemini-4-neon"` |
 | `PLEROMA_ANU_QRNG_KEY` | Optional ANU Quantum Random Numbers API key | `<data>/anu-qrng.key`, else OS CSPRNG |
 | `PLEROMA_NO_QRNG` | Set to `1` to disable network QRNG fetches and always use OS CSPRNG | Unset |
 | `PLEROMA_TZ_OFFSET` | Override timezone offset in minutes east of UTC (`-840..840`) | Local machine timezone |
@@ -57,8 +54,6 @@ Create `<data>/config.json` manually, or let `pleroma harness` / `Pleroma · UI`
   "archon_skill": "",
   "rex": "",
   "claude": "",
-  "agy": "",
-  "agy_model_prefix": "gemini-4-neon",
   "harnesses": {
     "copilot": "preset:copilot",
     "mybot": "mybot --model {model} -i {prompt}",
@@ -78,7 +73,7 @@ Create `<data>/config.json` manually, or let `pleroma harness` / `Pleroma · UI`
 
 ## 4. Easy Harness Configuration (Copilot CLI, Codex CLI, OpenCode, or Any CLI)
 
-Pleroma ships with two first-class native harnesses (`claude` and `agy`) and makes adding any other CLI agent effortless.
+Pleroma ships with Claude Code (`claude`) built in natively and makes adding any other CLI agent effortless.
 
 ### A. One-Liner CLI
 
@@ -87,7 +82,6 @@ Pleroma ships with two first-class native harnesses (`claude` and `agy`) and mak
 pleroma harness add copilot
 pleroma harness add codex
 pleroma harness add opencode
-pleroma harness add gemini
 
 # Add any arbitrary CLI agent in one line:
 pleroma harness add mybot --cmd "mybot --model {model} -i {prompt}" --glyph "⚡" --desc "My custom agent"
@@ -113,7 +107,7 @@ pleroma spawn fix-tests --agent copilot --brief-file ./brief.md
 
 Press **`h`** in `Pleroma · UI` to open the **Harnesses** overlay:
 - Navigate with `↑` / `↓` (or click a row).
-- Press **`Enter`** on any preset (`copilot`, `codex`, `opencode`, `gemini`) to enable or disable it in one step.
+- Press **`Enter`** on any preset (`copilot`, `codex`, `opencode`) to enable or disable it in one step.
 - Press **`a`** to add a custom harness inline (`name` + `command`).
 - Press **`d`** to make the selected enabled harness the default for `pleroma summon`.
 
@@ -124,7 +118,6 @@ Press **`h`** in `Pleroma · UI` to open the **Harnesses** overlay:
 | `copilot` | `copilot` | `◈` | `copilot --allow-all-tools --additional-mcp-config {mcp_json} --add-dir {shared} -i {prompt}` |
 | `codex` | `codex` | `◎` | `codex -C {cwd} {prompt}` |
 | `opencode` | `opencode` | `⬡` | `opencode {cwd} -p {prompt}` |
-| `gemini` | `gemini` | `✧` | `gemini -i {prompt}` |
 
 ### D. Template Placeholders
 

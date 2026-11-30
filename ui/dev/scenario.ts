@@ -103,9 +103,9 @@ export function demoScenario(startMs: number): Scenario {
         const name = typeof b.name === "string" && b.name ? b.name : POOL.find((p) => !used.has(p));
         if (!name) return { status: 429, body: { ok: false, code: "limit", message: "All seven Archon names are in use. Retire an Archon first." } };
         const agent = typeof b.agent === "string" ? b.agent.trim() : "";
-        const isBuiltin = !agent || agent === "claude" || agent === "agy";
+        const isBuiltin = !agent || agent === "claude";
         const kind = isBuiltin ? (agent || "claude") : "custom";
-        const presetGlyphs: Record<string, string> = { copilot: "◈", codex: "◎", opencode: "⬡", gemini: "✧" };
+        const presetGlyphs: Record<string, string> = { copilot: "◈", codex: "◎", opencode: "⬡" };
         const added: Archon = {
           id: name.toLowerCase(), name, kind,
           ...(kind === "custom" ? { harness: agent, glyph: presetGlyphs[agent] ?? "◈" } : {}),

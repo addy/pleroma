@@ -40,7 +40,7 @@ pub const names = [_][]const u8{
 
 pub const usage =
     \\  status                                         Archons, their states, and the open asks
-    \\  summon [name] --goal G --cwd D [--agent A] [--level L]   summon an Archon (claude|agy|<harness>)
+    \\  summon [name] --goal G --cwd D [--agent A]     summon an Archon (claude|<harness>)
     \\  wake <archon>|<aeon> [--fresh] | sleep <archon>|<aeon> | sleep --all   wake or sleep Archons and Aeons
     \\  retire <archon> [--summary S]                  retire an Archon
     \\  asks | answer <ask> <text> | dismiss <ask>     the open asks
@@ -51,7 +51,7 @@ pub const usage =
     \\  agent mirrors (with PLEROMA_AGENT set):
     \\    send <to> <text> [--reply-to N] | reply <mail> <text> | inbox [--peek]
     \\    ask <text> [--choice C]... | state <state> | done <summary> | fail <reason>
-    \\    spawn <slug> --agent claude|agy|<harness> [--level L] [--model M] [--effort E]
+    \\    spawn <slug> --agent claude|<harness> [--model M] [--effort E]
     \\          [--worktree] [--cwd D] [--brief F] [--verify V] [--verify-timeout S] [--review] [--billing B]
     \\    pause <familiar> | resume <familiar> [--fresh] [--subscription]
     \\    verdict <familiar> pass|fix|fail [--notes N]
@@ -145,12 +145,11 @@ fn dispatch(l: *Lazy, arena: Allocator, name: []const u8, a: Args) !Outcome {
         return asks(try l.get(), arena);
     }
     if (eql(u8, name, "summon")) {
-        try a.only(&.{ "goal", "cwd", "agent", "level" }, null);
+        try a.only(&.{ "goal", "cwd", "agent" }, null);
         if (a.pos.len > 1) return error.Usage;
         const agent_raw = a.value("agent") orelse defaultAgentFromConfig(arena);
         const spec = try parseAgentSpec(agent_raw);
-        const level = if (a.value("level")) |v| try parseEnum(model.AgyLevel, v) else null;
-        return summon(try l.get(), arena, if (a.pos.len == 1) a.pos[0] else null, try a.need("goal"), try absolute(arena, try a.need("cwd")), spec.kind, spec.harness, level);
+        return summon(try l.get(), arena, if (a.pos.len == 1) a.pos[0] else null, try a.need("goal"), try absolute(arena, try a.need("cwd")), spec.kind, spec.harness);
     }
     if (eql(u8, name, "wake")) {
         try a.only(&.{"fresh"}, 1);
@@ -262,7 +261,7 @@ fn dispatch(l: *Lazy, arena: Allocator, name: []const u8, a: Args) !Outcome {
         return kameaOf(try l.get(), arena, a.pos[0], a.flag("replay"));
     }
     if (eql(u8, name, "spawn")) {
-        try a.only(&.{ "agent", "level", "model", "effort", "worktree", "cwd", "brief", "verify", "verify-timeout", "review", "billing" }, 1);
+        try a.only(&.{ "agent", "model", "effort", "worktree", "cwd", "brief", "verify", "verify-timeout", "review", "billing" }, 1);
         const spec = try parseAgentSpec(try a.need("agent"));
         const billing = if (a.value("billing")) |v| try parseEnum(model.Billing, v) else model.Billing.subscription;
         // With the module off here, an API spawn is refused before anything is sent.
@@ -274,7 +273,6 @@ fn dispatch(l: *Lazy, arena: Allocator, name: []const u8, a: Args) !Outcome {
             .slug = a.pos[0],
             .agent = spec.kind,
             .harness = spec.harness,
-            .level = if (a.value("level")) |v| try parseEnum(model.AgyLevel, v) else null,
             .model = a.value("model"),
             .effort = if (a.value("effort")) |v| try parseEnum(model.Effort, v) else null,
             .worktree = a.flag("worktree"),
@@ -331,7 +329,6 @@ const AgentSpec = struct { kind: model.AgentKind, harness: ?[]const u8 = null };
 
 fn parseAgentSpec(raw: []const u8) error{BadValue}!AgentSpec {
     if (std.mem.eql(u8, raw, "claude")) return .{ .kind = .claude };
-    if (std.mem.eql(u8, raw, "agy")) return .{ .kind = .agy };
     if (raw.len == 0 or std.mem.eql(u8, raw, "custom")) return error.BadValue;
     config.validateHarnessName(raw) catch return error.BadValue;
     return .{ .kind = .custom, .harness = raw };
@@ -344,8 +341,8 @@ fn defaultAgentFromConfig(arena: Allocator) []const u8 {
     return config.resolveDefaultAgent(env, cfg);
 }
 
-fn summon(c: *const Client, arena: Allocator, name: ?[]const u8, goal: []const u8, cwd: []const u8, agent: model.AgentKind, harness: ?[]const u8, level: ?model.AgyLevel) !Outcome {
-    const r = switch (try settle(arena, c.command(arena, .{ .summon = .{ .name = name, .goal = goal, .cwd = cwd, .agent = agent, .harness = harness, .level = level } }))) {
+fn summon(c: *const Client, arena: Allocator, name: ?[]const u8, goal: []const u8, cwd: []const u8, agent: model.AgentKind, harness: ?[]const u8) !Outcome {
+    const r = switch (try settle(arena, c.command(arena, .{ .summon = .{ .name = name, .goal = goal, .cwd = cwd, .agent = agent, .harness = harness } }))) {
         .reply => |r| r,
         .end => |o| return o,
     };
@@ -374,9 +371,7 @@ fn status(c: *const Client, arena: Allocator) !Outcome {
     if (v.archons.len == 0) try out.appendSlice(arena, "No Archons.");
     for (v.archons, 0..) |archon, i| {
         if (i > 0) try out.append(arena, '\n');
-        const mark: []const u8 = if (std.mem.eql(u8, archon.kind, "agy"))
-            " \u{2726}"
-        else if (std.mem.eql(u8, archon.kind, "custom"))
+        const mark: []const u8 = if (std.mem.eql(u8, archon.kind, "custom"))
             try std.fmt.allocPrint(arena, " {s}", .{if (archon.glyph) |g| (if (g.len > 0) g else config.default_custom_glyph) else config.default_custom_glyph})
         else
             "";
@@ -391,8 +386,7 @@ fn status(c: *const Client, arena: Allocator) !Outcome {
     }
     for (v.aeons) |aeon| {
         try out.append(arena, '\n');
-        const mark: []const u8 = if (std.mem.eql(u8, aeon.kind, "agy")) " \u{2726}" else "";
-        try out.print(arena, "\u{2727} {s}{s} \u{00B7} {s}", .{ aeon.name, mark, word(aeon.state) });
+        try out.print(arena, "\u{2727} {s} \u{00B7} {s}", .{ aeon.name, word(aeon.state) });
     }
     if (v.asks.len > 0) {
         try out.appendSlice(arena, "\n\nOpen asks:");

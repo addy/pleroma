@@ -26,7 +26,6 @@ Pleroma is a single-user, hub-and-spoke multi-agent orchestration platform built
 │               Agent Tabs (via pleroma exec)           │
 │  ◆ Archon (1 Rex session)                             │
 │    ├── ◇ Familiar (Claude Code · native hooks + MCP)  │
-│    ├── ◇ Familiar ✦ (agy · plugin + MCP)              │
 │    └── ◇ Familiar ◈ (Copilot / Codex / custom CLI)    │
 └───────────────────────────────────────────────────────┘
 ```
@@ -64,11 +63,10 @@ Pleroma is a single-user, hub-and-spoke multi-agent orchestration platform built
 
 ## 3. Agent Harness Adapters
 
-Pleroma supports three tiers of harnesses under one unified lifecycle:
+Pleroma supports two tiers of harnesses under one unified lifecycle:
 
-1. **Claude Code (`claude`):** Native lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`), `--settings` / `--mcp-config`, `--append-system-prompt-file`, `--session-id` / `--resume`, and folder-trust preflight against `~/.claude.json`.
-2. **Antigravity CLI (`agy`):** Native plugin hooks + MCP server via `pleroma agy-plugin --install` and automatic per-workspace `.agents/plugins/pleroma` staging, `--conversation` resume, configurable level/model prefix, and trust preflight against `~/.gemini/antigravity-cli/settings.json`.
-3. **Extensible Custom Harnesses (`copilot`, `codex`, `opencode`, `gemini`, or user-defined):** Declarative presets or one-liner templates stored in `<data>/config.json` (manageable via `pleroma harness` or `[h]` in `Pleroma · UI`). Pleroma automatically expands `{mcp_json}` / `{mcp_config}` / `{shared}` / `{prompt}` safely as exact `argv` elements, injects `PLEROMA_*` env vars via `pleroma exec`, and embeds role instructions into the brief for harnesses without native `SessionStart` hooks.
+1. **Claude Code (`claude`):** Native lifecycle hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`), `--settings` / `--mcp-config`, `--append-system-prompt-file`, `--session-id` / `--resume`, and folder-trust preflight against `~/.claude.json`.
+2. **Extensible Custom Harnesses (`copilot`, `codex`, `opencode`, or user-defined):** Declarative presets or one-liner templates stored in `<data>/config.json` (manageable via `pleroma harness` or `[h]` in `Pleroma · UI`). Pleroma automatically expands `{mcp_json}` / `{mcp_config}` / `{shared}` / `{prompt}` safely as exact `argv` elements, injects `PLEROMA_*` env vars via `pleroma exec`, and embeds role instructions into the brief for harnesses without native hooks.
 
 ---
 

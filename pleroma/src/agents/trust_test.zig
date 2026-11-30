@@ -32,41 +32,6 @@ test "claudeTrusted walks to an ancestor entry" {
     try testing.expect(!trust.claudeTrusted(try parse(a, "{\"projects\":3}"), "C:\\x"));
 }
 
-test "agyTrusted is exact" {
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    const v = try parse(arena_state.allocator(), "{\"trustedWorkspaces\":[\"C:\\\\Users\\\\alice\\\\ws\"]}");
-    try testing.expect(trust.agyTrusted(v, "c:/users/alice/ws"));
-    try testing.expect(!trust.agyTrusted(v, "C:\\Users\\alice\\ws\\sub"));
-    try testing.expect(!trust.agyTrusted(try parse(arena_state.allocator(), "{}"), "C:\\x"));
-}
-
-test "pluginListed finds pleroma in a listing over 64 KiB" {
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const pad: [60]u8 = @splat('x');
-    var list: std.ArrayList(u8) = .empty;
-    try list.append(a, '[');
-    for (0..1000) |i| try list.print(a, "{{\"name\":\"plugin-{d}\",\"description\":\"{s}\"}},", .{ i, &pad });
-    try list.appendSlice(a, "{\"name\":\"pleroma\"}]");
-    try testing.expect(list.items.len > 64 * 1024);
-    try testing.expect(trust.pluginListed(a, list.items, "pleroma"));
-}
-
-test "pluginListed reads leniently" {
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    try testing.expect(trust.pluginListed(a, "[{\"name\":\"pleroma\",\"version\":\"0.1.0\"}]", "pleroma"));
-    try testing.expect(trust.pluginListed(a, "{\"plugins\":[{\"name\":\"pleroma\"}]}", "pleroma"));
-    try testing.expect(trust.pluginListed(a, "[\"pleroma\"]", "pleroma"));
-    try testing.expect(!trust.pluginListed(a, "[]", "pleroma"));
-    try testing.expect(!trust.pluginListed(a, "[{\"name\":\"pleroma-spike\"}]", "pleroma"));
-    try testing.expect(!trust.pluginListed(a, "not json", "pleroma"));
-    try testing.expect(!trust.pluginListed(a, "", "pleroma"));
-}
-
 test "adhdInstalled finds the user's skill or a project skill" {
     const io = testing.io;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

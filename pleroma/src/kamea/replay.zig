@@ -10,7 +10,7 @@ const square = @import("square.zig");
 const Square = square.Square;
 
 /// Who wrote an entry; it picks the stroke's colour.
-pub const AgentKind = enum { archon, claude, agy, custom };
+pub const AgentKind = enum { archon, claude, custom };
 
 /// The value entry number ordinal (0-based, in seq order) lands on: (ordinal mod n^2) + 1.
 pub fn valueFor(n: u8, ordinal: usize) u8 {

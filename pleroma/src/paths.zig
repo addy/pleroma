@@ -57,8 +57,10 @@ pub fn isFile(io: std.Io, path: []const u8) bool {
 }
 
 /// Cross-platform PATH lookup using `std.fs.path.delimiter`.
-/// On Windows, checks `.exe` and `.com` across PATH first (avoiding `.cmd`/`.ps1` shims
-/// when a native binary exists), then falls back to `.cmd`/`.bat`.
+/// On Windows, checks `.com` then `.exe` across PATH first (avoiding `.cmd`/`.ps1` shims
+/// when a native binary exists), then falls back to `.cmd`/`.bat`. `.com` comes first, as in
+/// PATHEXT: Rex ships a console `rex.com` beside its GUI `rex.exe`, and a CLI call through the
+/// GUI binary opens a console window for every call.
 /// On POSIX, checks regular executable files (`mode & 0o111 != 0`).
 /// If `name` already contains a path separator, checks it directly without searching PATH.
 pub fn findOnPath(arena: Allocator, io: std.Io, env: *const Map, name: []const u8) !?[]const u8 {
@@ -73,7 +75,7 @@ pub fn findOnPath(arena: Allocator, io: std.Io, env: *const Map, name: []const u
         if (has_ext) {
             return searchPathPass(arena, io, path_env, name, &.{""});
         }
-        if (try searchPathPass(arena, io, path_env, name, &.{ ".exe", ".com" })) |hit| return hit;
+        if (try searchPathPass(arena, io, path_env, name, &.{ ".com", ".exe" })) |hit| return hit;
         return searchPathPass(arena, io, path_env, name, &.{ ".cmd", ".bat" });
     } else {
         return searchPathPass(arena, io, path_env, name, &.{""});
@@ -188,30 +190,6 @@ pub fn claudePath(arena: Allocator, io: std.Io, env: *const Map, override: ?[]co
             if (isExecutableFile(io, p)) return arena.dupe(u8, p);
         }
         return arena.dupe(u8, "claude");
-    }
-}
-
-/// Resolves the Antigravity (`agy`) CLI binary:
-/// `PLEROMA_AGY` -> `override` -> `PATH` (`agy`) -> OS fallback paths.
-pub fn agyPath(arena: Allocator, io: std.Io, env: *const Map, override: ?[]const u8) ![]const u8 {
-    if (nonEmpty(env, "PLEROMA_AGY")) |p| return arena.dupe(u8, p);
-    if (override) |p| if (p.len > 0) return arena.dupe(u8, p);
-    if (try findOnPath(arena, io, env, "agy")) |p| return p;
-    if (platform.is_windows) {
-        return std.fs.path.join(arena, &.{ try localAppData(env), "agy", "bin", "agy.exe" });
-    } else {
-        if (platform.homeDir(env)) |home| {
-            const local = try std.fs.path.join(arena, &.{ home, ".local", "bin", "agy" });
-            if (isExecutableFile(io, local)) return local;
-            for ([_][]const u8{ "/opt/homebrew/bin/agy", "/usr/local/bin/agy" }) |p| {
-                if (isExecutableFile(io, p)) return arena.dupe(u8, p);
-            }
-            return local;
-        }
-        for ([_][]const u8{ "/opt/homebrew/bin/agy", "/usr/local/bin/agy" }) |p| {
-            if (isExecutableFile(io, p)) return arena.dupe(u8, p);
-        }
-        return arena.dupe(u8, "agy");
     }
 }
 

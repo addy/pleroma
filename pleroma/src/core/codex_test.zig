@@ -27,11 +27,11 @@ const Feed = struct {
     }
 };
 
-/// Sabaoth (waiting), fix-auth (claude, working), tests (agy high, done). No entries.
+/// Sabaoth (waiting), fix-auth (claude, working), tests (copilot custom, done). No entries.
 fn feedBase(f: *Feed) !void {
     try f.add(t0, .{ .archon_summoned = .{ .id = "sabaoth", .name = "Sabaoth", .goal = "ship the login redesign", .cwd = "C:\\work" } });
     try f.add(t0, .{ .familiar_spawned = .{ .id = "sabaoth/fix-auth", .archon = "sabaoth", .slug = "fix-auth", .agent = .claude, .cwd = "C:\\work" } });
-    try f.add(t0, .{ .familiar_spawned = .{ .id = "sabaoth/tests", .archon = "sabaoth", .slug = "tests", .agent = .agy, .level = .high, .cwd = "C:\\work" } });
+    try f.add(t0, .{ .familiar_spawned = .{ .id = "sabaoth/tests", .archon = "sabaoth", .slug = "tests", .agent = .custom, .harness = "copilot", .cwd = "C:\\work" } });
     try f.change("sabaoth", .working, .waiting);
     try f.change("sabaoth/fix-auth", .starting, .working);
     try f.change("sabaoth/tests", .starting, .done);
@@ -91,7 +91,7 @@ test "renderAgent for a Familiar" {
     , out);
 }
 
-test "renderAgent for an agy Familiar" {
+test "renderAgent for a custom harness Familiar" {
     var st = State.init(testing.allocator);
     defer st.deinit();
     var f: Feed = .{ .st = &st };
@@ -100,7 +100,7 @@ test "renderAgent for an agy Familiar" {
     defer arena_state.deinit();
 
     const out = try codex.renderAgent(arena_state.allocator(), &st, "sabaoth/tests", -360);
-    try testing.expect(std.mem.indexOf(u8, out, "\nFamiliar of Sabaoth · agy high · done\n") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\nFamiliar of Sabaoth · copilot · done\n") != null);
 }
 
 test "renderAgent for an Archon" {
@@ -159,7 +159,7 @@ test "renderIndex" {
         \\|---|---|---|---|---|
         \\| [Sabaoth](archon.md) | claude | waiting | 1 | 2026-11-27 12:01 decision |
         \\| [fix-auth](fix-auth.md) | claude | working | 2 | 2026-11-27 12:05 result |
-        \\| [tests](tests.md) | agy high | done | 0 | – |
+        \\| [tests](tests.md) | copilot | done | 0 | – |
         \\
     , out);
 }

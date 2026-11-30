@@ -349,7 +349,7 @@ test "no record isn't quiet while the board says working" {
     r.poll(true);
     try testing.expect(r.fake.hasCall("typeLine session:1 block:1 one"));
 
-    _ = try r.open("sabaoth/tests"); // agy, still starting
+    _ = try r.open("sabaoth/tests"); // still starting
     r.run(.{ .type_line = .{ .agent = "sabaoth/tests", .text = "two" } });
     r.poll(true);
     try testing.expect(!r.fake.hasCall("typeLine session:1 block:2"));
@@ -408,12 +408,54 @@ test "closing and closed agents are never nudged" {
     try r.ts.world();
     _ = try r.open("sabaoth/fix-auth");
     _ = try r.open("sabaoth/tests");
-    r.status("block:1", .idle);
+    r.status("block:1", .working);
     r.status("block:2", .idle);
     try r.ok(.user, .{ .pause = .{ .familiar = "fix-auth" } }); // pausing, with pleroma's pause mail
+    // It reads the pause mail mid-turn; then its Archon's mail arrives.
+    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    try r.ok(.{ .agent = "sabaoth" }, .{ .send = .{ .to = "fix-auth", .text = "keep the session" } });
+    r.status("block:1", .idle);
     try r.ok(.system, .{ .gone = .{ .agent = "sabaoth/tests" } }); // tests: starting, so lost
     r.poll(true);
     try testing.expect(!r.fake.hasCall("typeLine"));
+    try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth/fix-auth: it is pausing"));
+}
+
+test "a Familiar told to pause gets the pause notice typed once" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.ts.world();
+    _ = try r.open("sabaoth/fix-auth");
+    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    r.status("block:1", .idle);
+    try r.ok(.{ .agent = "sabaoth" }, .{ .pause = .{ .familiar = "fix-auth" } });
+    try testing.expectEqual(model.AgentState.pausing, try r.agentState("sabaoth/fix-auth"));
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
+    r.at(30_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+}
+
+test "a Familiar paused while starting gets no notice until its pane has reported" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.ts.world();
+    _ = try r.open("sabaoth/tests"); // agy, still starting: no status record and no board entry
+    try r.ok(.user, .{ .sleep = .{} }); // the emergency stop pauses every starting Familiar
+    try testing.expectEqual(model.AgentState.pausing, try r.agentState("sabaoth/tests"));
+    for ([_]i64{ 5_000, 15_000, 31_000 }) |ms| {
+        r.at(ms);
+        r.poll(true);
+    }
+    try testing.expect(!r.fake.hasCall("typeLine"));
+    try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth/tests: no record and no board entry while it is pausing"));
+    // Once the pane has reported, its record may go again (a tool run) and it is quiet.
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0 + 32_000);
+    r.at(32_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
 }
 
 test "a nudge with nothing unread is dropped" {
@@ -556,20 +598,151 @@ test "a done Familiar's pending nudge is dropped, not typed" {
     try testing.expect(!r.fake.hasCall("typeLine"));
 }
 
-test "a sleeping_requested Archon isn't nudged" {
+test "a sleeping_requested Archon with no unread instruction isn't nudged" {
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
     try r.ts.world();
     _ = try r.open("sabaoth");
-    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .done = .{ .summary = "ok" } });
-    try r.ok(.{ .agent = "sabaoth/tests" }, .{ .fail = .{ .reason = "no" } });
+    r.status("block:1", .working);
     try r.ok(.user, .{ .sleep = .{ .archon = "sabaoth" } });
     try testing.expectEqual(model.AgentState.sleeping_requested, try r.agentState("sabaoth"));
+    // It reads the sleep mail mid-turn; then a Familiar's mail arrives.
+    try r.ok(.{ .agent = "sabaoth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .send = .{ .to = "archon", .text = "schema migrated" } });
     r.status("block:1", .idle);
-    r.at(60_000);
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0);
+    for ([_]i64{ 20_000, 60_000, 90_000 }) |ms| {
+        r.at(ms);
+        r.poll(true);
+    }
+    try testing.expect(!r.fake.hasCall("typeLine"));
+    try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth: it is sleeping_requested"));
+}
+
+/// Sabaoth bound, idle since t0 with nothing unread, then told to sleep by the user.
+fn sleepIdleArchon(r: *Rig) !void {
+    try r.ts.world();
+    _ = try r.open("sabaoth");
+    try r.ok(.{ .agent = "sabaoth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    r.status("block:1", .idle);
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0);
+    try r.ok(.user, .{ .sleep = .{ .archon = "sabaoth" } });
+    try testing.expectEqual(model.AgentState.sleeping_requested, try r.agentState("sabaoth"));
+}
+
+test "an idle Archon told to sleep gets the notice typed once its idle gate passes" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try sleepIdleArchon(&r);
+    try testing.expect(!r.fake.hasCall("typeLine"));
+    r.at(9_999);
     r.poll(true);
     try testing.expect(!r.fake.hasCall("typeLine"));
+    r.at(10_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
+    r.at(30_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+}
+
+test "an asking Archon told to sleep gets the notice typed once its idle gate passes" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.ts.world();
+    _ = try r.open("sabaoth");
+    try r.ok(.{ .agent = "sabaoth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    try r.ok(.{ .agent = "sabaoth" }, .{ .ask = .{ .text = "Clerk or Auth.js?" } });
+    r.status("block:1", .idle);
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0);
+    try r.ok(.user, .{ .sleep = .{ .archon = "sabaoth" } }); // its ask is withdrawn first
+    try testing.expectEqual(model.AgentState.sleeping_requested, try r.agentState("sabaoth"));
+    r.at(9_999);
+    r.poll(true);
+    try testing.expect(!r.fake.hasCall("typeLine"));
+    r.at(10_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
+    r.at(30_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+}
+
+test "a sleeping Archon's notice isn't typed again while it writes its checkpoint" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try sleepIdleArchon(&r);
+    r.at(10_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
+    // It reads its inbox and starts the checkpoint; a Familiar's mail arrives meanwhile.
+    r.at(11_000);
+    r.status("block:1", .working);
+    _ = try r.board.set("block:1", .{ .state = .working }, t0 + 11_000);
+    try r.ok(.{ .agent = "sabaoth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .send = .{ .to = "archon", .text = "schema migrated" } });
+    // Its pane goes quiet for well past the 10 s gate.
+    r.status("block:1", .idle);
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0 + 15_000);
+    for ([_]i64{ 20_000, 30_000, 60_000, 90_000 }) |ms| {
+        r.at(ms);
+        r.poll(true);
+    }
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+    try r.ok(.{ .agent = "sabaoth" }, .{ .codex_add = .{ .kind = .checkpoint, .text = "where we are" } });
+    try testing.expectEqual(model.AgentState.sleeping, try r.agentState("sabaoth"));
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+}
+
+test "a hook that takes the sleep notice doesn't let new mail type the instruction again" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try sleepIdleArchon(&r);
+    r.at(10_000);
+    r.poll(true);
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine session:1 block:1 📬 1 new message from Pleroma. Call pleroma_inbox."));
+    // A hook call takes the notice, but the sleep mail stays unread; then a Familiar's mail arrives.
+    r.at(11_000);
+    _ = try r.ts.hub.hook(r.a(), "sabaoth", .claude, .post_tool, .null);
+    try r.ok(.{ .agent = "sabaoth/fix-auth" }, .{ .send = .{ .to = "archon", .text = "schema migrated" } });
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0 + 12_000);
+    for ([_]i64{ 30_000, 60_000, 90_000 }) |ms| {
+        r.at(ms);
+        r.poll(true);
+    }
+    try testing.expectEqual(@as(usize, 1), r.fake.callCount("typeLine"));
+    try testing.expect(r.ts.mlog.contains("rex: sabaoth took its nudge"));
+    try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth: it is sleeping_requested"));
+}
+
+test "a sleep notice a hook announced isn't typed into the idle Archon" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.ts.world();
+    _ = try r.open("sabaoth");
+    try r.ok(.{ .agent = "sabaoth" }, .{ .mark_read = .{ .through = r.ts.hub.seq() } });
+    r.status("block:1", .working);
+    _ = try r.board.set("block:1", .{ .state = .working }, t0);
+    try r.ok(.user, .{ .sleep = .{ .archon = "sabaoth" } }); // mid-turn
+    try testing.expectEqual(model.AgentState.sleeping_requested, try r.agentState("sabaoth"));
+    // Its PostToolUse hook announces the sleep mail, which it leaves unread; then its turn ends.
+    r.at(1_000);
+    try testing.expect(std.mem.find(u8, try r.ts.hub.hook(r.a(), "sabaoth", .claude, .post_tool, .null), "📬") != null);
+    r.status("block:1", .idle);
+    _ = try r.board.set("block:1", .{ .state = .idle }, t0 + 2_000);
+    for ([_]i64{ 15_000, 30_000, 60_000, 90_000 }) |ms| {
+        r.at(ms);
+        r.poll(true);
+    }
+    try testing.expect(!r.fake.hasCall("typeLine"));
+    try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth: it is sleeping_requested"));
 }
 
 test "no record isn't quiet while the board says blocked" {

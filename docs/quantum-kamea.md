@@ -41,7 +41,7 @@ Every reading is logged to the Archon's Codex.
 
 ## 3. Codex Replay, Harmony & the Seal of Completion
 
-- **Replay strokes:** Each Codex entry in sequence order traces cell `(i mod n²) + 1` on the square, colored by agent role/kind (Gold for Archon, Ember for Claude, Starlight for `agy`, Amethyst for custom harnesses).
+- **Replay strokes:** Each Codex entry in sequence order traces cell `(i mod n²) + 1` on the square, colored by agent role/kind (Gold for Archon, Ember for Claude, Amethyst for custom harnesses).
 - **Harmony:** Measures the share of progress entries (`result`, `decision`, `files`) across the recent window (`forming`, `harmonic`, `drifting`, `thrashing`).
 - **Viewing:** Run `pleroma kamea <archon> [--replay] [--json]` or press **`k`** inside `Pleroma · UI`.
 - **Seal of Completion:** Retiring an Archon deterministically renders `<shared>/codex/<archon>/seal.svg` and `seal.txt` combining the transformed square, Genesis sigil, strokes, and retirement summary.

@@ -1,5 +1,5 @@
 //! The files Pleroma writes for agents: adapter and role files under the data folder,
-//! briefs under shared\briefs, and the agy plugin copy in a workspace.
+//! and briefs under shared\briefs.
 
 const std = @import("std");
 const rt = @import("../rt.zig");
@@ -13,11 +13,6 @@ const billing_roles = @import("../billing/roles.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
-
-/// The four files of the workspace plugin copy, in the order agyPluginFiles gives them.
-pub const plugin_file_names = [_][]const u8{ "plugin.json", "hooks.json", "mcp_config.json", ".gitignore" };
-const plugin_dir = ".agents/plugins/pleroma";
-const workspaces_name = "agy-workspaces.json";
 
 /// Writes sub_path (creating directories) only when its bytes differ. True when it wrote.
 pub fn writeIfChanged(io: std.Io, dir: Dir, sub_path: []const u8, bytes: []const u8) !bool {
@@ -83,60 +78,4 @@ pub fn readSource(arena: Allocator, io: std.Io, path: []const u8) ![]const u8 {
         error.StreamTooLong => return error.TooLarge,
         else => |e| return e,
     };
-}
-
-/// <cwd>\.agents\plugins\pleroma\<each file>, each through writeIfChanged.
-pub fn writeWorkspacePlugin(io: std.Io, cwd: []const u8, list: []const configs.File) !void {
-    var dir = try Dir.cwd().openDir(io, cwd, .{});
-    defer dir.close(io);
-    for (list) |f| {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const sub = std.fmt.bufPrint(&buf, plugin_dir ++ "/{s}", .{f.name}) catch return error.NameTooLong;
-        _ = try writeIfChanged(io, dir, sub, f.bytes);
-    }
-}
-
-/// Deletes the four plugin files by name (a missing one is fine), then pleroma, plugins and .agents,
-/// each only if it is an empty folder. A folder already gone doesn't stop the ones above it.
-pub fn removeWorkspacePlugin(io: std.Io, cwd: []const u8) !void {
-    var dir = try Dir.cwd().openDir(io, cwd, .{});
-    defer dir.close(io);
-    for (plugin_file_names) |name| {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const sub = std.fmt.bufPrint(&buf, plugin_dir ++ "/{s}", .{name}) catch return error.NameTooLong;
-        dir.deleteFile(io, sub) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => {},
-            else => |e| return e,
-        };
-    }
-    for ([_][]const u8{ plugin_dir, ".agents/plugins", ".agents" }) |d| {
-        dir.deleteDir(io, d) catch |err| switch (err) {
-            // A folder already gone may leave empty parents from a partial removal.
-            error.FileNotFound => continue,
-            // Not empty, or not a folder (a file named .agents): it and its parents stay.
-            error.DirNotEmpty, error.NotDir => return,
-            else => |e| return e,
-        };
-    }
-}
-
-/// agy-workspaces.json under data. A missing or unparsable file is an empty list.
-pub fn loadWorkspaces(arena: Allocator, io: std.Io, data: []const u8) ![]const []const u8 {
-    var dir = Dir.cwd().openDir(io, data, .{}) catch return &.{};
-    defer dir.close(io);
-    const bytes = dir.readFileAlloc(io, workspaces_name, arena, .limited(1 << 20)) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return &.{},
-    };
-    return std.json.parseFromSliceLeaky([]const []const u8, arena, bytes, .{ .allocate = .alloc_always }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return &.{},
-    };
-}
-
-pub fn saveWorkspaces(arena: Allocator, io: std.Io, data: []const u8, list: []const []const u8) !void {
-    var dir = try Dir.cwd().createDirPathOpen(io, data, .{});
-    defer dir.close(io);
-    const bytes = try std.json.Stringify.valueAlloc(arena, list, .{});
-    try store.writeAtomic(io, dir, workspaces_name, bytes);
 }

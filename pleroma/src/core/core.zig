@@ -20,7 +20,6 @@ const Allocator = std.mem.Allocator;
 const State = state_mod.State;
 const Agent = state_mod.Agent;
 const AgentKind = model.AgentKind;
-const AgyLevel = model.AgyLevel;
 const Effort = model.Effort;
 const AgentState = model.AgentState;
 const CodexKind = model.CodexKind;
@@ -37,12 +36,11 @@ pub const Ctx = struct { now_ms: i64, random: std.Random, limits: model.Limits =
 pub const max_oracle_options = 81;
 
 pub const Command = union(enum) {
-    summon: struct { name: ?[]const u8 = null, goal: []const u8, cwd: []const u8, agent: AgentKind = .claude, level: ?AgyLevel = null, harness: ?[]const u8 = null },
+    summon: struct { name: ?[]const u8 = null, goal: []const u8, cwd: []const u8, agent: AgentKind = .claude, harness: ?[]const u8 = null },
     spawn: struct {
         slug: []const u8,
         agent: AgentKind,
         harness: ?[]const u8 = null,
-        level: ?AgyLevel = null,
         model: ?[]const u8 = null,
         effort: ?Effort = null,
         worktree: bool = false,
@@ -80,7 +78,6 @@ pub const Command = union(enum) {
     wake: struct { archon: []const u8, fresh: bool = false },
     retire: struct { archon: []const u8, summary: ?[]const u8 = null },
     codex_add: struct { kind: CodexKind = .note, text: []const u8 },
-    bind_conversation: struct { conversation_id: []const u8 },
     bind_rex: struct { agent: []const u8, session_id: []const u8, window_id: []const u8, block_id: []const u8 },
     program_status: struct { agent: []const u8, status: model.ProgramStatus },
     /// The process ended or the tab closed. resync: a reconcile pass found it gone (at boot, or
@@ -228,7 +225,6 @@ const Handler = struct {
             .codex_add => |c| try h.codexAdd(c),
             .gone => |c| try h.gone(c),
             .tick => try h.tick(),
-            .bind_conversation => |c| try h.bindConversation(c),
             .bind_rex => |c| try h.bindRex(c),
             .program_status => |c| try h.programStatus(c),
             .nudge_missed => |c| try h.nudgeMissed(c),
@@ -277,14 +273,9 @@ const Handler = struct {
         };
         switch (c.agent) {
             .claude => {
-                if (c.level != null) return refusal(.bad_input, "level is for agy; claude doesn't take a level.");
-                if (c.harness != null) return refusal(.bad_input, "harness is only for custom agents.");
-            },
-            .agy => {
                 if (c.harness != null) return refusal(.bad_input, "harness is only for custom agents.");
             },
             .custom => {
-                if (c.level != null) return refusal(.bad_input, "level is for agy; custom harnesses don't take a level.");
                 const h_name = c.harness orelse return refusal(.bad_input, "harness is required when agent is custom.");
                 if (try h.checkHarnessSlug(h_name)) |r| return r;
             },
@@ -306,7 +297,6 @@ const Handler = struct {
             .goal = c.goal,
             .cwd = c.cwd,
             .agent = if (c.agent == .claude) null else c.agent,
-            .level = if (c.agent == .agy) c.level orelse .high else null,
             .harness = if (c.agent == .custom) c.harness else null,
         } });
         try h.effect(.{ .create_session = .{ .archon = id } });
@@ -444,25 +434,17 @@ const Handler = struct {
             error.Reserved => "that name is reserved.",
         }});
         switch (c.agent) {
-            .agy => {
-                if (c.harness != null) return refusal(.bad_input, "harness is only for custom agents.");
-                if (c.model != null or c.effort != null) return refusal(.bad_input, "agy takes a level, not a model or effort.");
-                if (c.worktree) return refusal(.bad_input, "worktree is for Claude Familiars.");
-            },
             .claude => {
                 if (c.harness != null) return refusal(.bad_input, "harness is only for custom agents.");
-                if (c.level != null) return refusal(.bad_input, "level is for agy; claude takes a model and effort.");
             },
             .custom => {
                 const h_name = c.harness orelse return refusal(.bad_input, "harness is required when agent is custom.");
                 if (try h.checkHarnessSlug(h_name)) |r| return r;
-                if (c.level != null) return refusal(.bad_input, "level is for agy; custom harnesses take a model, not a level.");
                 if (c.effort != null) return refusal(.bad_input, "effort is for Claude Familiars.");
                 if (c.worktree) return refusal(.bad_input, "worktree is for Claude Familiars.");
             },
         }
         if (c.billing == .api) {
-            if (c.agent == .agy) return refusal(.bad_input, "billing \"api\" is for Claude Familiars: agy bills to Google.");
             if (c.agent == .custom) return refusal(.bad_input, "billing \"api\" is for Claude Familiars.");
             if (c.worktree) return refusal(.bad_input, "worktree can't be used with billing \"api\": give the Familiar a git worktree as its cwd.");
         }
@@ -497,7 +479,6 @@ const Handler = struct {
             .archon = archon_id,
             .slug = c.slug,
             .agent = c.agent,
-            .level = if (c.agent == .agy) c.level orelse .high else null,
             .model = c.model,
             .effort = c.effort,
             .worktree = c.worktree,
@@ -1097,7 +1078,7 @@ const Handler = struct {
                 try h.moveToSubscription(id, .no_key, u, false);
             }
         }
-        const fresh = c.fresh or (target.kind == .agy and target.conversation_id == null);
+        const fresh = c.fresh;
         const mode: LaunchMode = if (fresh) .fresh else .@"resume";
         try h.withdrawInstructions(id);
         try h.effect(.{ .create_session = .{ .archon = owner.id } });
@@ -1162,7 +1143,7 @@ const Handler = struct {
         };
         if (h.peek(a, .wake) != .to) return try h.refuseFmt(.bad_state, "{s} is {s}; can't wake it now.", .{ a.name, model.stateWord(a.state) });
         const id = a.id;
-        const fresh = c.fresh or (a.kind == .agy and a.conversation_id == null);
+        const fresh = c.fresh;
         const mode: LaunchMode = if (fresh) .fresh else .@"resume";
         try h.withdrawInstructions(id);
         try h.effect(.{ .create_session = .{ .archon = id } });
@@ -1506,18 +1487,6 @@ const Handler = struct {
                 try h.effect(.{ .notify_mail = .{ .agent = archon_id } });
             }
         }
-        return null;
-    }
-
-    fn bindConversation(h: *Handler, c: @FieldType(Command, "bind_conversation")) Verdict {
-        const me = h.callerAgent() orelse return refusal(.forbidden, "Only agy agents bind a conversation.");
-        if (me.kind != .agy) return refusal(.bad_input, "Only agy agents have a conversation id to bind.");
-        if (try h.checkLine("conversation_id", c.conversation_id)) |r| return r;
-        if (me.conversation_id) |bound| {
-            if (std.mem.eql(u8, bound, c.conversation_id)) return null;
-            return try h.refuseFmt(.conflict, "You're bound to conversation {s}.", .{bound});
-        }
-        try h.emit(.{ .conversation_bound = .{ .agent = me.id, .conversation_id = c.conversation_id } });
         return null;
     }
 
@@ -1918,7 +1887,7 @@ const Handler = struct {
             error.BadEdge => "it can't start or end with -.",
             error.Reserved => "that name is reserved.",
         }});
-        if (std.mem.eql(u8, slug, "claude") or std.mem.eql(u8, slug, "agy") or std.mem.eql(u8, slug, "custom")) {
+        if (std.mem.eql(u8, slug, "claude") or std.mem.eql(u8, slug, "custom")) {
             return refusal(.bad_input, "harness: that name is reserved.");
         }
         return null;

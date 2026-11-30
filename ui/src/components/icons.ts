@@ -14,7 +14,6 @@ const ENGINE: Record<Engine, Icon> = {
   // md-asterisk. Claude's own logo, cod-claude (U+EC82), replaces it once Rex's built-in icon font is
   // Nerd Fonts 3.5 or newer; the swap also changes the 3.4.0 list in icons.test.ts.
   claude: { glyph: g(0xF06C4), color: kameaPalette.ember },
-  agy: { glyph: g(0xF0AE2), color: kameaPalette.starlight }, // md-star_four_points
 };
 
 const STATE: Record<string, string> = {

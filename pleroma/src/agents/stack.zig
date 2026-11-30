@@ -44,7 +44,7 @@ pub fn archonArgv(arena: Allocator, env: *const Map) error{ BadArchonArgv, OutOf
     return argv;
 }
 
-/// The exe paths: PLEROMA_EXE or this exe; claude, agy, and git via env -> config.json -> PATH -> OS default.
+/// The exe paths: PLEROMA_EXE or this exe; claude and git via env -> config.json -> PATH -> OS default.
 pub fn exesFromEnv(arena: Allocator, env: *const Map) !recipe.Exes {
     return exesFromEnvWithConfig(arena, env, .{});
 }
@@ -59,12 +59,8 @@ pub fn exesFromEnvWithConfig(arena: Allocator, env: *const Map, cfg: config.Conf
         if (err == error.OutOfMemory) return error.OutOfMemory;
         break :blk try arena.dupe(u8, "claude");
     };
-    const agy = paths.agyPath(arena, io, env, cfg.agy) catch |err| blk: {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        break :blk try arena.dupe(u8, "agy");
-    };
     const git = try paths.gitPath(arena, io, env);
-    return .{ .pleroma = pleroma, .claude = claude, .agy = agy, .git = git };
+    return .{ .pleroma = pleroma, .claude = claude, .git = git };
 }
 
 /// How long serve's clean stop waits for an open in flight. With the Aeons' 5 s Rex drain it
@@ -76,7 +72,6 @@ pub const AgentStack = struct {
     arena: std.heap.ArenaAllocator,
     rex_sink: *sink_mod.RexSink,
     exes: recipe.Exes,
-    runner: run.ProcessRunner = .{},
     /// git's own runner: a diff can be large, so its output cap is 64 MiB.
     git_runner: run.ProcessRunner = .{ .max_output = 64 << 20 },
     preflight_impl: preflight_mod.Preflight,
@@ -101,13 +96,13 @@ pub const AgentStack = struct {
         self.exes = try exesFromEnvWithConfig(a, env, cfg);
         // Call 5: every hook command quotes this path, so one it can't hold fails every launch.
         // Agents stay on; the log says why.
-        if (configs.hookCommand(a, configs.agy_shell, self.exes.pleroma, &.{})) |_| {} else |err| switch (err) {
+        if (configs.hookCommand(a, .bash, self.exes.pleroma, &.{})) |_| {} else |err| switch (err) {
             error.UnsafePath => logger.write(.warn, "agents: the exe path {s} can't go in a hook command, so every launch will fail", .{self.exes.pleroma}),
             error.OutOfMemory => return error.OutOfMemory,
         }
         const archon_argv = try archonArgv(a, env);
         const homes = try preflight_mod.homesFromEnv(a, env);
-        self.preflight_impl = preflight_mod.Preflight.init(gpa, homes, try a.dupe(u8, data), self.exes.agy, self.runner.runner(), logger);
+        self.preflight_impl = preflight_mod.Preflight.init(gpa, homes, try a.dupe(u8, data), logger);
         self.preflight_impl.env = env;
         self.preflight_impl.git = self.git();
         self.preflight_impl.skip_skill = archon_argv != null;
@@ -137,13 +132,11 @@ pub const AgentStack = struct {
         return self.preflight_impl.api();
     }
 
-    /// The Launcher's start (the boot rule, call 7), the packer's (its boot rule: a packet left
-    /// packing), then the Preflight's refresher. serve calls it after the Rex stack starts and
-    /// before HTTP serves.
+    /// The Launcher's start (the boot rule, call 7), then the packer's (its boot rule: a packet left
+    /// packing). serve calls it after the Rex stack starts and before HTTP serves.
     pub fn start(self: *AgentStack) !void {
         try self.launcher.start();
         try self.packer.start();
-        try self.preflight_impl.start();
     }
 
     /// serve's clean stop, before the Aeons sleep: stops the Launcher and waits up to
@@ -157,18 +150,15 @@ pub const AgentStack = struct {
         return self.launcher.stopFor(launch_stop_ms);
     }
 
-    /// Raises the packer's, the Launcher's, the Preflight's and the Rex sink's stop flags first,
-    /// so an openAgentTab in flight gives up at its next check; then joins the packer (its job in
-    /// flight may be in a git call, and uses the Preflight), the Launcher and the refresher. Safe
-    /// to call twice.
+    /// Raises the packer's, the Launcher's and the Rex sink's stop flags first, so an
+    /// openAgentTab in flight gives up at its next check; then joins the packer (its job in
+    /// flight may be in a git call, and uses the Preflight) and the Launcher. Safe to call twice.
     pub fn stop(self: *AgentStack) void {
         self.packer.requestStop();
         self.launcher.requestStop();
-        self.preflight_impl.requestStop();
         self.rex_sink.requestStop();
         self.packer.stop();
         self.launcher.stop();
-        self.preflight_impl.stop();
     }
 
     /// After stop.

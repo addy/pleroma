@@ -2,7 +2,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const configs = @import("configs.zig");
 const roles = @import("roles.zig");
-const mcp = @import("../client/mcp.zig");
 const model = @import("../core/model.zig");
 
 const testing = std.testing;
@@ -113,59 +112,6 @@ test "mcp config" {
     try testing.expect(s.get("env") == null);
 }
 
-test "agy plugin files" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const exe = "C:\\p\\pleroma.exe";
-    const files = try configs.agyPluginFiles(a, exe);
-    const names = [_][]const u8{ "plugin.json", "hooks.json", "mcp_config.json", ".gitignore" };
-    try testing.expectEqual(names.len, files.len);
-    for (names, files) |n, f| try testing.expectEqualStrings(n, f.name);
-
-    const plugin = try parse(a, files[0].bytes);
-    try testing.expectEqualStrings("pleroma", plugin.object.get("name").?.string);
-    try testing.expectEqualStrings("0.1.0", plugin.object.get("version").?.string);
-
-    const hooks = (try parse(a, files[1].bytes)).object.get("pleroma").?.object;
-    try testing.expectEqual(@as(usize, 6), hooks.count());
-    const flat = [_][2][]const u8{ .{ "SessionStart", "session-start" }, .{ "PreInvocation", "pre-invocation" }, .{ "PostInvocation", "post-invocation" }, .{ "Stop", "stop" } };
-    for (flat) |c| {
-        const arr = hooks.get(c[0]).?.array;
-        try testing.expectEqual(@as(usize, 1), arr.items.len);
-        try checkHandler(a, arr.items[0], c[1]);
-    }
-    const nested = [_][2][]const u8{ .{ "PreToolUse", "pre-tool" }, .{ "PostToolUse", "post-tool" } };
-    for (nested) |c| {
-        const arr = hooks.get(c[0]).?.array;
-        try testing.expectEqual(@as(usize, 1), arr.items.len);
-        try testing.expectEqualStrings("*", arr.items[0].object.get("matcher").?.string);
-        const inner = arr.items[0].object.get("hooks").?.array;
-        try testing.expectEqual(@as(usize, 1), inner.items.len);
-        try checkHandler(a, inner.items[0], c[1]);
-    }
-
-    const srv = (try parse(a, files[2].bytes)).object.get("mcpServers").?.object.get("pleroma").?.object;
-    try testing.expectEqualStrings(exe, srv.get("command").?.string);
-    try testing.expectEqualStrings("mcp", srv.get("args").?.array.items[0].string);
-    const tools = srv.get("tools").?.object;
-    try testing.expectEqual(mcp.tool_names.len, tools.count());
-    for (mcp.tool_names) |n| {
-        const t = tools.get(n).?.object;
-        try testing.expectEqual(@as(usize, 1), t.count());
-        try testing.expectEqual(true, t.get("eager").?.bool);
-    }
-    try testing.expectEqualStrings("*\n", files[3].bytes);
-}
-
-fn checkHandler(a: std.mem.Allocator, h: Value, wire: []const u8) !void {
-    try testing.expectEqualStrings("command", h.object.get("type").?.string);
-    try testing.expectEqual(@as(i64, 30), h.object.get("timeout").?.integer);
-    const exe_str = if (configs.agy_shell == .cmd) "C:\\p\\pleroma.exe" else "C:/p/pleroma.exe";
-    const want = try std.fmt.allocPrint(a, "\"{s}\" hook agy {s}", .{ exe_str, wire });
-    try testing.expectEqualStrings(want, h.object.get("command").?.string);
-}
-
 test "no secrets in generated files" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -176,19 +122,11 @@ test "no secrets in generated files" {
     try all.append(a, try configs.claudeSettings(a, .familiar, exe, "C:\\D\\shared"));
     try all.append(a, try configs.claudeApiSettings(a, exe, "C:\\D\\shared"));
     try all.append(a, try configs.claudeMcp(a, exe));
-    for (try configs.agyPluginFiles(a, exe)) |f| try all.append(a, f.bytes);
     for (all.items) |b| {
         try testing.expect(std.mem.indexOf(u8, b, "PLEROMA_TOKEN") == null);
         try testing.expect(std.mem.indexOf(u8, b, "PLEROMA_AGENT") == null);
         try testing.expect(std.mem.indexOf(u8, b, "token") == null);
     }
-}
-
-test "agy settings arg is valid json" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const v = try parse(arena.allocator(), configs.agy_settings_arg);
-    try testing.expectEqualStrings("mcp(pleroma_pleroma/*)", v.object.get("permissions").?.object.get("allow").?.array.items[0].string);
 }
 
 test "role texts" {

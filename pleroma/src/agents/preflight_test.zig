@@ -1,14 +1,12 @@
-//! The preflight against a real Hub, a tmpDir of fake home files, and a fake agy runner.
+//! The preflight against a real Hub and a tmpDir of fake home files.
 
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("../platform.zig");
 const config = @import("../config.zig");
-const rt = @import("../rt.zig");
 const core = @import("../core/core.zig");
 const routing = @import("../core/routing.zig");
 const kit = @import("../server/testkit.zig");
-const run = @import("../rex/run.zig");
 const pre = @import("preflight.zig");
 const brief = @import("brief.zig");
 const FakeGit = @import("git_test.zig").FakeGit;
@@ -20,33 +18,11 @@ const io = testing.io;
 const sabaoth: routing.Caller = .{ .agent = "sabaoth" };
 const git_exe = "C:\\fake\\git.exe";
 
-const FakeAgy = struct {
-    answer: []const u8 = "[]",
-    code: u8 = 0,
-    calls: std.atomic.Value(usize) = .init(0),
-
-    fn runner(self: *FakeAgy) run.Runner {
-        return .{ .ctx = self, .runFn = runFn };
-    }
-
-    fn runFn(ctx: ?*anyopaque, _: std.mem.Allocator, argv: []const []const u8, _: ?[]const u8, timeout_ms: u32) anyerror!run.Result {
-        const self: *FakeAgy = @ptrCast(@alignCast(ctx.?));
-        _ = self.calls.fetchAdd(1, .acq_rel);
-        if (argv.len != 4 or !std.mem.eql(u8, argv[0], "C:\\fake\\agy.exe") or !std.mem.eql(u8, argv[1], "plugin") or timeout_ms != 5000) return error.BadArgv;
-        return .{ .code = self.code, .stdout = self.answer, .stderr = "" };
-    }
-
-    fn count(self: *FakeAgy) usize {
-        return self.calls.load(.acquire);
-    }
-};
-
 const Rig = struct {
     srv: kit.TestServer = undefined,
     tmp: testing.TmpDir = undefined,
     arena_state: std.heap.ArenaAllocator = undefined,
     root: []const u8 = "",
-    agy: FakeAgy = .{},
     pf: pre.Preflight = undefined,
     /// The git runner behind pf.git: a test sets its calls (none by default) and ends with git.finish().
     git: FakeGit = .{ .calls = &.{} },
@@ -69,17 +45,15 @@ const Rig = struct {
         errdefer r.tmp.cleanup();
         const real = try r.tmp.dir.realPathFileAlloc(io, ".", r.a());
         r.root = real;
-        for ([_][]const u8{ "sub", "inside", "outside", "home/.claude/projects/proj", "home/brain", "home/.claude/skills/i-have-adhd", "data/shared" }) |d| try r.tmp.dir.createDirPath(io, d);
+        for ([_][]const u8{ "sub", "inside", "outside", "home/.claude/projects/proj", "home/.claude/skills/i-have-adhd", "data/shared" }) |d| try r.tmp.dir.createDirPath(io, d);
         try r.tmp.dir.writeFile(io, .{ .sub_path = "home/.claude/skills/i-have-adhd/SKILL.md", .data = "# skill" });
         const homes: pre.Homes = .{
             .claude_json = try r.path("home/.claude.json"),
             .claude_projects = try r.path("home/.claude/projects"),
             .claude_skills = try r.path("home/.claude/skills"),
-            .agy_settings = try r.path("home/agy-settings.json"),
-            .agy_brain = try r.path("home/brain"),
             .aeon_homes = try r.path("home/projects/pleroma-aeons"),
         };
-        r.pf = pre.Preflight.init(gpa, homes, try r.path("data"), "C:\\fake\\agy.exe", r.agy.runner(), .{});
+        r.pf = pre.Preflight.init(gpa, homes, try r.path("data"), .{});
         r.pf.git = .{ .runner = r.git.runner(), .exe = git_exe };
         if (billing) {
             try r.srv.startOpts(.{ .billing_data = try r.path("data") });
@@ -88,7 +62,6 @@ const Rig = struct {
         // Sabaoth works in the tmp root.
         try r.srv.ok(.user, .{ .summon = .{ .name = "Sabaoth", .goal = "g", .cwd = r.root } });
         try r.srv.ok(sabaoth, .{ .spawn = .{ .slug = "fix-auth", .agent = .claude } });
-        try r.srv.ok(sabaoth, .{ .spawn = .{ .slug = "tests", .agent = .agy } });
     }
 
     fn deinit(r: *Rig) void {
@@ -116,11 +89,6 @@ const Rig = struct {
     fn trustClaude(r: *Rig, dir: []const u8) !void {
         const text = try std.fmt.allocPrint(r.a(), "{{\"projects\":{{{s}:{{\"hasTrustDialogAccepted\":true}}}}}}", .{try r.quoted(dir)});
         try r.tmp.dir.writeFile(io, .{ .sub_path = "home/.claude.json", .data = text });
-    }
-
-    fn trustAgy(r: *Rig, dir: []const u8) !void {
-        const text = try std.fmt.allocPrint(r.a(), "{{\"trustedWorkspaces\":[{s}]}}", .{try r.quoted(dir)});
-        try r.tmp.dir.writeFile(io, .{ .sub_path = "home/agy-settings.json", .data = text });
     }
 
     fn check(r: *Rig, caller: routing.Caller, cmd: *core.Command) !?routing.Refusal {
@@ -328,74 +296,6 @@ test "a brief reached through a junction into the data folder is refused" {
     try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "brief_file: {s} is in Pleroma's data folder.", .{try r.path("link\\server.json")}), try r.message(sabaoth, &c));
 }
 
-test "agy spawn needs trust and the plugin" {
-    var r: Rig = undefined;
-    try r.init();
-    defer r.deinit();
-    const sub = try r.path("sub");
-    var c: core.Command = .{ .spawn = .{ .slug = "x", .agent = .agy, .cwd = "sub" } };
-    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "agy hasn't trusted {s} yet. Ask the user to open agy there once and trust the folder, then spawn again.", .{sub}), try r.message(sabaoth, &c));
-
-    try r.trustAgy(sub);
-    const no_answer = "The Pleroma agy plugin isn't installed. Ask the user to run pleroma agy-plugin --install, then spawn again.";
-    try testing.expectEqualStrings(no_answer, try r.message(sabaoth, &c));
-    try testing.expectEqual(@as(usize, 0), r.agy.count());
-
-    r.pf.refreshPlugin();
-    try testing.expectEqualStrings(
-        "The Pleroma agy plugin isn't installed (checked 0 s ago). Ask the user to run pleroma agy-plugin --install, then spawn again.",
-        try r.message(sabaoth, &c),
-    );
-
-    r.agy.answer = "[{\"name\":\"pleroma\"}]";
-    r.pf.refreshPlugin();
-    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &c));
-    try testing.expectEqual(@as(usize, 2), r.agy.count());
-
-    // A failed listing counts as not installed.
-    r.agy.code = 1;
-    r.pf.refreshPlugin();
-    try testing.expect(std.mem.indexOf(u8, try r.message(sabaoth, &c), "isn't installed (checked") != null);
-}
-
-test "agy summon needs agy trust and plugin, not Claude trust or i-have-adhd" {
-    var r: Rig = undefined;
-    try r.init();
-    defer r.deinit();
-    try r.tmp.dir.deleteFile(io, "home/.claude/skills/i-have-adhd/SKILL.md");
-    const sub = try r.path("sub");
-    var c: core.Command = .{ .summon = .{ .goal = "g", .cwd = sub, .agent = .agy, .level = .xhigh } };
-    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "agy hasn't trusted {s} yet. Open agy there once and trust the folder, then summon again.", .{sub}), try r.message(.user, &c));
-
-    try r.trustAgy(sub);
-    try testing.expectEqualStrings("The Pleroma agy plugin isn't installed. Run pleroma agy-plugin --install, then summon again.", try r.message(.user, &c));
-
-    r.agy.answer = "[{\"name\":\"pleroma\"}]";
-    r.pf.refreshPlugin();
-    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(.user, &c));
-    try testing.expectEqualStrings(sub, c.summon.cwd);
-}
-
-test "a refusal pokes the refresher" {
-    var r: Rig = undefined;
-    try r.init();
-    defer r.deinit();
-    try r.trustAgy(try r.path("sub"));
-    try r.pf.start();
-    var waited: u32 = 0;
-    while (r.agy.count() < 1 and waited < 2000) : (waited += 10) try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    try testing.expect(r.agy.count() >= 1);
-    // Let the first listing's answer land, then refuse.
-    try std.Io.sleep(io, .fromMilliseconds(50), .awake);
-    const before = r.agy.count();
-    var c: core.Command = .{ .spawn = .{ .slug = "x", .agent = .agy, .cwd = "sub" } };
-    _ = try r.message(sabaoth, &c);
-    waited = 0;
-    while (r.agy.count() <= before and waited < 1000) : (waited += 10) try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    try testing.expect(r.agy.count() > before);
-    r.pf.stop();
-}
-
 fn writeTranscript(r: *Rig, session: []const u8) !void {
     const sub = try std.fmt.allocPrint(r.a(), "home/.claude/projects/proj/{s}.jsonl", .{session});
     try r.tmp.dir.writeFile(io, .{ .sub_path = sub, .data = "{}\n" });
@@ -414,15 +314,6 @@ test "resume goes fresh without a transcript" {
     var d: core.Command = .{ .@"resume" = .{ .familiar = "fix-auth" } };
     try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &d));
     try testing.expect(!d.@"resume".fresh);
-
-    try r.srv.ok(.{ .agent = "sabaoth/tests" }, .{ .bind_conversation = .{ .conversation_id = "c-1" } });
-    var e: core.Command = .{ .@"resume" = .{ .familiar = "tests" } };
-    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &e));
-    try testing.expect(e.@"resume".fresh);
-    try r.tmp.dir.createDirPath(io, "home/brain/c-1");
-    var f: core.Command = .{ .@"resume" = .{ .familiar = "tests" } };
-    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &f));
-    try testing.expect(!f.@"resume".fresh);
 }
 
 test "wake goes fresh without a transcript" {
@@ -474,7 +365,7 @@ test "an API spawn is refused with the module off, and goes on the subscription 
     try r.trustClaude(r.root);
     const no_key = try r.noKeyText();
 
-    // Off: not wired, and wired but off. An agy spawn is refused too, before core's own text.
+    // Off: not wired, and wired but off.
     const wired = r.pf.billing;
     r.pf.billing = null;
     var unwired = apiSpawn(.claude);
@@ -482,8 +373,6 @@ test "an API spawn is refused with the module off, and goes on the subscription 
     r.pf.billing = wired;
     var off = apiSpawn(.claude);
     try expectOff(&r, &off);
-    var off_agy = apiSpawn(.agy);
-    try expectOff(&r, &off_agy);
     // A subscription spawn is untouched with the module off, and a client's api_unavailable is dropped.
     var sub_off: core.Command = .{ .spawn = .{ .slug = "x", .agent = .claude, .api_unavailable = "forged" } };
     try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &sub_off));
@@ -500,14 +389,6 @@ test "an API spawn is refused with the module off, and goes on the subscription 
     try r.srv.ok(sabaoth, none);
     r.srv.hub.drain();
     try testing.expectEqual(model.Billing.subscription, r.srv.st.get("sabaoth/paid").?.billing);
-
-    // An agy spawn is left to core, which refuses it with its own text.
-    try r.trustAgy(r.root);
-    r.agy.answer = "[{\"name\":\"pleroma\"}]";
-    r.pf.refreshPlugin();
-    var on_agy = apiSpawn(.agy);
-    try testing.expectEqual(@as(?routing.Refusal, null), try r.check(sabaoth, &on_agy));
-    try testing.expectEqual(@as(?[]const u8, null), on_agy.spawn.api_unavailable);
 
     // A canary key: on the API. A client's api_unavailable is dropped.
     try r.writeKey("sk-ant-api03-canary-preflight-0000\r\n");
@@ -576,7 +457,7 @@ test "a resume of an API Familiar checks the key, fresh or not" {
     try testing.expectEqual(@as(?[]const u8, null), unwired.@"resume".api_unavailable);
 }
 
-test "homesFromEnv builds the six paths" {
+test "homesFromEnv builds the four paths" {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var env: std.process.Environ.Map = .init(gpa);
@@ -587,8 +468,6 @@ test "homesFromEnv builds the six paths" {
         try testing.expectEqualStrings("C:\\Users\\alice\\.claude.json", h.claude_json);
         try testing.expectEqualStrings("C:\\Users\\alice\\.claude\\projects", h.claude_projects);
         try testing.expectEqualStrings("C:\\Users\\alice\\.claude\\skills", h.claude_skills);
-        try testing.expectEqualStrings("C:\\Users\\alice\\.gemini\\antigravity-cli\\settings.json", h.agy_settings);
-        try testing.expectEqualStrings("C:\\Users\\alice\\.gemini\\antigravity-cli\\brain", h.agy_brain);
         try testing.expectEqualStrings("C:\\Users\\alice\\projects\\pleroma-aeons", h.aeon_homes);
     } else {
         try env.put("HOME", "/Users/alice");
@@ -596,8 +475,6 @@ test "homesFromEnv builds the six paths" {
         try testing.expectEqualStrings("/Users/alice/.claude.json", h.claude_json);
         try testing.expectEqualStrings("/Users/alice/.claude/projects", h.claude_projects);
         try testing.expectEqualStrings("/Users/alice/.claude/skills", h.claude_skills);
-        try testing.expectEqualStrings("/Users/alice/.gemini/antigravity-cli/settings.json", h.agy_settings);
-        try testing.expectEqualStrings("/Users/alice/.gemini/antigravity-cli/brain", h.agy_brain);
         try testing.expectEqualStrings("/Users/alice/projects/pleroma-aeons", h.aeon_homes);
     }
 }

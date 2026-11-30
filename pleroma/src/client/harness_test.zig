@@ -23,13 +23,13 @@ test "harness list, add preset, add custom, default, remove, and --json" {
     defer env.deinit();
     try env.put("PLEROMA_DATA", data);
 
-    // 1. list --json shows builtins + 4 presets
+    // 1. list --json shows builtin + 3 presets
     const list0 = try harness.execute(a, io, &env, &.{ "list", "--json" });
     try testing.expectEqual(@as(u8, 0), list0.code);
     const v0 = try std.json.parseFromSliceLeaky(std.json.Value, a, list0.stdout, .{});
     try testing.expectEqual(true, v0.object.get("ok").?.bool);
     try testing.expectEqualStrings("claude", v0.object.get("default_agent").?.string);
-    try testing.expectEqual(@as(usize, 6), v0.object.get("harnesses").?.array.items.len);
+    try testing.expectEqual(@as(usize, 4), v0.object.get("harnesses").?.array.items.len);
 
     // 2. add preset copilot
     const add_cp = try harness.execute(a, io, &env, &.{ "add", "copilot" });

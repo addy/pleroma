@@ -4,7 +4,7 @@
 
 **Pleroma is a hub-and-spoke agent-orchestration platform for the Rex terminal that keeps human attention calm while fleets of coding agents ship work.**
 
-Built around a **modular, standalone Zig control plane** (`pleroma`) with an optional **OpenTUI** reference dashboard (`ui/`), Pleroma runs on **macOS** and **Windows** and lets you plug in **any coding agent harness** (Claude Code, Antigravity `agy`, GitHub Copilot CLI, Codex CLI, OpenCode, or custom CLIs) and **any UI frontend** (the bundled OpenTUI, **headless Ladybird inside Mac Rex**, a native/web app, or completely headless).
+Built around a **modular, standalone Zig control plane** (`pleroma`) with an optional **OpenTUI** reference dashboard (`ui/`), Pleroma runs on **macOS** and **Windows** and lets you plug in **any coding agent harness** (Claude Code, GitHub Copilot CLI, Codex CLI, OpenCode, or custom CLIs) and **any UI frontend** (the bundled OpenTUI, **headless Ladybird inside Mac Rex**, a native/web app, or completely headless).
 
 ![Pleroma Architecture](docs/press-kit/03-architecture-poster.jpg)
 
@@ -13,7 +13,7 @@ Built around a **modular, standalone Zig control plane** (`pleroma`) with an opt
 ## Core Concepts
 
 - **`◆` Archon** — Long-lived goal orchestrator (one Rex session each; named from the seven Ophite Archons: Ialdabaoth, Iao, Sabaoth, Adonaios, Astaphaios, Ailoaios, Horaios). Owns a goal, delegates tasks to Familiars, and escalates only real decisions to you. Only the human retires an Archon.
-- **`◇` Familiar** — Task-scoped worker bound to one Archon (one Rex tab each). Runs on Claude Code, Gemini (`agy`, marked `✦`), GitHub Copilot CLI (`◈`), OpenAI Codex CLI (`◎`), OpenCode (`⬡`), or any configured CLI harness. Supports optional **Verify Gates** (`--verify`) that run automated checks before work is accepted.
+- **`◇` Familiar** — Task-scoped worker bound to one Archon (one Rex tab each). Runs on Claude Code, GitHub Copilot CLI (`◈`), OpenAI Codex CLI (`◎`), OpenCode (`⬡`), or any configured CLI harness. Supports optional **Verify Gates** (`--verify`) that run automated checks before work is accepted.
 - **Aeon Horos (Review Gate)** — Dedicated verifier Aeon that reviews completed Familiar work packets and workspace diffs (`--review`), returning `pass` or `fix` verdicts before handoff.
 - **Codex** — Append-only markdown ledger of notes, decisions, results, checkpoints, and file lists shared per Archon.
 - **Ask Queue** — Every agent question, blocked prompt, or alert lands in one prioritized queue in `Pleroma · UI`. Answer directly from the pane or jump straight to the agent's Rex tab.
@@ -26,8 +26,7 @@ Built around a **modular, standalone Zig control plane** (`pleroma`) with an opt
 1. **[Rex terminal](https://superlogical.com/)** (macOS or Windows; turn on **Remote control** in Rex settings for instant tab jumping).
 2. **At least one agent CLI:**
    - **Claude Code** (`claude`), and/or
-   - **Antigravity CLI** (`agy`), and/or
-   - **Any other coding CLI** (e.g. **GitHub Copilot CLI** `copilot`, **OpenAI Codex CLI** `codex`, **OpenCode** `opencode`, **Gemini CLI** `gemini`) — addable in one command or one click!
+   - **Any other coding CLI** (e.g. **GitHub Copilot CLI** `copilot`, **OpenAI Codex CLI** `codex`, **OpenCode** `opencode`) — addable in one command or one click!
 3. **To build from source:** [Zig 0.17.1](https://ziglang.org/download/) for Pleroma core (plus [Bun 1.4+](https://bun.sh/) *only* if you want the optional bundled OpenTUI dashboard).
 
 ---
@@ -52,7 +51,7 @@ git clone https://github.com/addy/pleroma.git; Set-Location pleroma
 pleroma up
 ```
 
-The install script builds `pleroma` (`ReleaseSafe`) — and optionally `pleroma-ui` when Bun is present — installs to `~/.local/bin` (macOS) or `%USERPROFILE%\.local\bin` (Windows), installs the `agy` plugin if `agy` is detected, and runs `pleroma doctor`.
+The install script builds `pleroma` (`ReleaseSafe`) — and optionally `pleroma-ui` when Bun is present — installs to `~/.local/bin` (macOS) or `%USERPROFILE%\.local\bin` (Windows), and runs `pleroma doctor`.
 
 <details>
 <summary>Manual build & install steps</summary>
@@ -67,10 +66,7 @@ cd ../pleroma && zig build -Doptimize=ReleaseSafe
 # 3. Install pleroma and pleroma-ui to ~/.local/bin (or --to DIR)
 ./zig-out/bin/pleroma install
 
-# 4. (Optional, if using agy) Install the Pleroma agy plugin
-pleroma agy-plugin --install
-
-# 5. Verify your setup
+# 4. Verify your setup
 pleroma doctor
 ```
 
@@ -80,7 +76,7 @@ pleroma doctor
 
 ## Add Any Agent Harness in One Line (or One Click)
 
-Claude Code (`claude`) and Antigravity (`agy`) are built in with native hooks and MCP wiring. Adding **GitHub Copilot CLI**, **Codex CLI**, **OpenCode**, **Gemini CLI**, or **any custom CLI** takes one command, one config line, or one click in the UI:
+Claude Code (`claude`) is built in with native hooks and MCP wiring. Adding **GitHub Copilot CLI**, **Codex CLI**, **OpenCode**, or **any custom CLI** takes one command, one config line, or one click in the UI:
 
 ### Option 1 — One-Liner CLI
 
@@ -89,7 +85,6 @@ Claude Code (`claude`) and Antigravity (`agy`) are built in with native hooks an
 pleroma harness add copilot
 pleroma harness add codex
 pleroma harness add opencode
-pleroma harness add gemini
 
 # Or register ANY custom CLI in one line:
 pleroma harness add mybot --cmd "mybot --model {model} -i {prompt}" --glyph "⚡"
@@ -102,7 +97,7 @@ pleroma harness default copilot
 ### Option 2 — One Click in `Pleroma · UI`
 
 Press **`h`** inside `Pleroma · UI` to open the **Harnesses** manager:
-- See built-in, enabled, and preset harnesses (`copilot`, `codex`, `opencode`, `gemini`) with live `PATH` detection (`● ready` / `○ not found`).
+- See built-in, enabled, and preset harnesses (`copilot`, `codex`, `opencode`) with live `PATH` detection (`● ready` / `○ not found`).
 - Press **`Enter`** (or click a preset row) to add/enable it immediately — **no server restart needed**.
 - Press **`a`** to add any custom CLI harness inline, or **`d`** to set the default harness.
 
@@ -163,12 +158,11 @@ With the module off, no billing fields or UI headers appear anywhere.
 
 1. **Check readiness:** `pleroma doctor`
 2. **Start Pleroma:** `pleroma up` — opens the `Pleroma · UI` tab in the `Pleroma` Rex session and starts `serve` in the background (plus `pleroma keys` on Windows for `Ctrl+Shift+J`).
-3. **Trust your repo once** (if using Claude Code or `agy`, open the tool once in your project folder and accept folder trust).
+3. **Trust your repo once** (if using Claude Code, open `claude` once in your project folder and accept folder trust).
 4. **Summon an Archon:**
    ```bash
    pleroma summon --goal "Audit error handling and add missing tests" --cwd /path/to/repo
    # Or specify any harness:
-   pleroma summon --agent agy --goal "Port CLI flags to macOS" --cwd /path/to/repo
    pleroma summon --agent copilot --goal "Triage open issues" --cwd /path/to/repo
    ```
 5. **Monitor & answer:** Use `Pleroma · UI` (or `pleroma status` / `pleroma asks`). Press `?` in the UI for all shortcuts (`j` jump to tab, `a` answer ask, `s` summon, `h` harnesses, `k` Kamea view, `r` retire).
@@ -187,7 +181,7 @@ Pleroma works with zero configuration out of the box. Override anything via `CLI
 | Data folder | `~/.local/share/pleroma` (or `$XDG_DATA_HOME/pleroma`) | `%LOCALAPPDATA%\pleroma` | `PLEROMA_DATA` / `--data` |
 | Install dir | `~/.local/bin` | `%USERPROFILE%\.local\bin` | `--to DIR` / `PLEROMA_INSTALL_DIR` |
 | Rex CLI | `PATH` → `/Applications/Rex.app/Contents/MacOS/rex` | `%LOCALAPPDATA%\Superlogical\Rex\rex.com` | `PLEROMA_REX` / `config.json` |
-| Agent CLIs | `PATH` → standard install paths | `PATH` → standard install paths | `PLEROMA_CLAUDE`, `PLEROMA_AGY`, `config.json` |
+| Agent CLIs | `PATH` → standard install paths | `PATH` → standard install paths | `PLEROMA_CLAUDE`, `config.json` |
 | Archon startup skill | *(off)* | *(off)* | `PLEROMA_ARCHON_SKILL` / `config.json` |
 | ANU QRNG entropy | *(optional; automatic OS CSPRNG fallback)* | *(optional; automatic OS CSPRNG fallback)* | `PLEROMA_ANU_QRNG_KEY` / `<data>/anu-qrng.key` |
 
@@ -210,7 +204,7 @@ See **[docs/quantum-kamea.md](docs/quantum-kamea.md)**, **[docs/architecture.md]
 
 ## Troubleshooting
 
-- **Run `pleroma doctor` first** — reports missing binaries, Rex Remote Control status, folder trust, plugin status, configured harnesses, and running services.
+- **Run `pleroma doctor` first** — reports missing binaries, Rex Remote Control status, folder trust, configured harnesses, and running services.
 - **Logs** live in your data folder: `serve.err`, `pleroma.log`, and (on Windows) `keys.log`.
 - **macOS `pleroma` not found:** Ensure `~/.local/bin` is on your `PATH` (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`).
 - **macOS toggle shortcut:** `pleroma keys` is Windows-only; on macOS use the `Pleroma · UI` tab, run `pleroma ui toggle`, or bind a key in Mac Rex's `init.lua` (snippet in [docs/configuration.md](docs/configuration.md)).

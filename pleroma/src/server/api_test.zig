@@ -433,21 +433,6 @@ test "the hook route answers with the decision" {
     try testing.expectEqual(@as(u16, 400), bad.status);
 }
 
-test "the conversation header is checked" {
-    var f: Fixture = .{};
-    try f.init();
-    defer f.deinit();
-    try f.srv.world();
-    f.srv.hub.drain();
-    const tok = f.srv.sink.token("sabaoth/tests");
-    const bind = try f.srv.request(f.a(), .GET, "/v1/whoami", &tok, "sabaoth/tests", &.{.{ .name = "X-Pleroma-Conversation", .value = "c-1" }}, null);
-    try testing.expectEqual(@as(u16, 200), bind.status);
-    try testing.expectEqualStrings("c-1", f.srv.st.get("sabaoth/tests").?.conversation_id.?);
-    const other = try f.srv.request(f.a(), .GET, "/v1/whoami", &tok, "sabaoth/tests", &.{.{ .name = "X-Pleroma-Conversation", .value = "c-2" }}, null);
-    try testing.expectEqual(@as(u16, 403), other.status);
-    try testing.expect(contains(other.body, "This conversation doesn't belong to sabaoth/tests."));
-}
-
 test "a fatal hub answers 503" {
     var f: Fixture = .{};
     try f.init();
@@ -527,7 +512,7 @@ test "GET/POST /v1/harnesses, custom harness summon/spawn, and /v1/state glyph" 
     const v0 = try f.json(get0.body);
     try testing.expectEqual(true, v0.object.get("ok").?.bool);
     try testing.expectEqualStrings("claude", v0.object.get("default_agent").?.string);
-    try testing.expectEqual(@as(usize, 6), v0.object.get("harnesses").?.array.items.len);
+    try testing.expectEqual(@as(usize, 4), v0.object.get("harnesses").?.array.items.len);
 
     // POST /v1/harnesses add preset copilot
     const add_cp = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"add\",\"name\":\"copilot\"}");
@@ -535,7 +520,7 @@ test "GET/POST /v1/harnesses, custom harness summon/spawn, and /v1/state glyph" 
     const add_custom = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"add\",\"name\":\"mybot\",\"cmd\":\"mybot -i {prompt}\",\"glyph\":\"⚡\",\"description\":\"My bot\"}");
     try testing.expectEqual(@as(u16, 200), add_custom.status);
     const v_cust = try f.json(add_custom.body);
-    try testing.expectEqual(@as(usize, 7), v_cust.object.get("harnesses").?.array.items.len);
+    try testing.expectEqual(@as(usize, 5), v_cust.object.get("harnesses").?.array.items.len);
 
     // POST /v1/harnesses default
     const set_def = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"default\",\"name\":\"mybot\"}");

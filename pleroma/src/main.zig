@@ -8,7 +8,6 @@ const serve = @import("server/serve.zig");
 const hook = @import("client/hook.zig");
 const mcp = @import("client/mcp.zig");
 const cli = @import("client/cli.zig");
-const plugin_cli = @import("agents/plugin_cli.zig");
 const osc7501 = @import("osc7501.zig");
 const ui_launch = @import("ui/launch.zig");
 const ui_keys = @import("ui/keys.zig");
@@ -43,11 +42,10 @@ const usage =
     \\commands:
     \\  version                                        print the version
     \\  serve [--port N] [--data D]                    run the Pleroma server on 127.0.0.1
-    \\  hook <claude|agy> <event>                      relay an agent hook to the server (reads stdin)
+    \\  hook claude <event>                            relay an agent hook to the server (reads stdin)
     \\  mcp                                            MCP stdio server for an agent (tools follow PLEROMA_ROLE)
     \\  exec [--env K=V]... -- <argv...>               run a child with extra environment
     \\  exec [--env K=V]... <agent-id> -- <argv...>    run an agent from its launch file
-    \\  agy-plugin [--out DIR] [--install]             write the Pleroma agy plugin, and have agy install it
     \\  spike-mcp [--log <file>] [--channel]           MCP stdio server with probe tools
     \\  spike-http [--port N] [--port-file <path>]     127.0.0.1 HTTP and SSE probe server
     \\  spike-events --out <file> [--seconds N]        record rex events to a file
@@ -61,7 +59,7 @@ const usage =
     \\
 ++ keys_usage_line ++ up_usage_line ++ down_usage_line ++
     "  doctor [--cwd D] [--data D] [--json]           check Rex, agents, trust, serve and keys (exit 1 on a fail)\n" ++
-    "  harness list|add|remove|default ...            configure agent harnesses (copilot, codex, opencode, gemini, or custom CLI)\n" ++
+    "  harness list|add|remove|default ...            configure agent harnesses (copilot, codex, opencode, or custom CLI)\n" ++
     "  install [--to DIR]                             copy " ++ platform.pleroma_exe_name ++ " and " ++ platform.ui_exe_name ++ " to DIR (default " ++ default_install_dir ++ ")\n" ++
     "  api-key                                        print the API key from the data folder (Claude Code's apiKeyHelper)\n" ++
     "  headless -- <claude argv...>                   run an API Familiar's claude -p with a readable log (Pleroma launches it)\n" ++
@@ -102,7 +100,6 @@ fn dispatch(gpa: std.mem.Allocator, cmd: []const u8, args: []const []const u8) !
     if (std.mem.eql(u8, cmd, "hook")) return hook.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "mcp")) return mcp.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "exec")) return exec.cli(gpa, args);
-    if (std.mem.eql(u8, cmd, "agy-plugin")) return plugin_cli.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "spike-mcp")) return spike_mcp.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "spike-http")) return spike_http.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "spike-events")) return spike_events.cli(gpa, args);

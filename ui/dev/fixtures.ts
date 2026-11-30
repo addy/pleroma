@@ -4,8 +4,8 @@ import type { Archon, Ask, CodexEntry, Familiar, StateView } from "../src/api/ty
 export const T0 = Date.UTC(2026, 10, 27, 12, 5, 0);
 const MIN = 60_000;
 
-function fam(archon: string, name: string, kind: string, level: string | null, state: string, since: number, unread = 0): Familiar {
-  return { id: `${archon}/${name}`, name, kind, level, state, state_since_ms: since, unread, rex_session: null, rex_window: null };
+function fam(archon: string, name: string, kind: string, state: string, since: number, unread = 0): Familiar {
+  return { id: `${archon}/${name}`, name, kind, state, state_since_ms: since, unread, rex_session: null, rex_window: null };
 }
 function arch(id: string, name: string, goal: string | null, state: string, since: number, familiars: Familiar[], codex: CodexEntry[] = [], more: Partial<Archon> = {}): Archon {
   return { id, name, goal, state, state_since_ms: since, unread: 0, rex_session: null, rex_window: null, familiars, codex, ...more };
@@ -19,8 +19,8 @@ export function sketchState(now: number = T0): StateView {
     seq: 42,
     archons: [
       arch("sabaoth", "Sabaoth", "ship the login redesign", "asking", now - 2 * MIN, [
-        fam("sabaoth", "fix-auth", "claude", null, "working", now - 14 * MIN),
-        fam("sabaoth", "tests", "agy", "high", "waiting", now - 6 * MIN, 1),
+        fam("sabaoth", "fix-auth", "claude", "working", now - 14 * MIN),
+        fam("sabaoth", "tests", "claude", "waiting", now - 6 * MIN, 1),
       ], [
         { seq: 28, ts: at(11, 52) + d, agent: "sabaoth/fix-auth", kind: "result", text: "schema migrated" },
         { seq: 30, ts: at(12, 1) + d, agent: "sabaoth", kind: "decision", text: "keep existing session" },
@@ -28,12 +28,12 @@ export function sketchState(now: number = T0): StateView {
         { seq: 36, ts: at(12, 4) + d, agent: "sabaoth/tests", kind: "note", text: "needs fix-auth's middleware first" },
       ]),
       arch("iao", "Iao", "move billing to the new schema", "waiting", now - 9 * MIN, [
-        fam("iao", "schema", "claude", null, "working", now - 3 * MIN),
-        fam("iao", "docs", "claude", null, "working", now - 1 * MIN),
+        fam("iao", "schema", "claude", "working", now - 3 * MIN),
+        fam("iao", "docs", "claude", "working", now - 1 * MIN),
       ]),
       // Last, and paused under a sleeping Archon, so the live counts and every row above it stay as they were.
       arch("horaios", "Horaios", "audit the logging", "sleeping", now - 120 * MIN, [
-        { ...fam("horaios", "paid", "claude", null, "paused", now - 120 * MIN), billing: "api", api_cost_usd: 1.23 },
+        { ...fam("horaios", "paid", "claude", "paused", now - 120 * MIN), billing: "api", api_cost_usd: 1.23 },
       ]),
     ],
     asks: [
@@ -81,11 +81,11 @@ export function crowdedState(now: number = T0): StateView {
   const ids = ["sabaoth", "iao", "horaios", "adonai", "eloai", "astaphaios", "amaterasu"];
   const plan: Array<Array<[string, string]>> = [
     [["working", "claude"], ["done", "claude"]],
-    [["working", "claude"], ["waiting", "agy"], ["done", "claude"]],
-    [["failed", "claude"], ["working", "agy"]],
-    [["working", "claude"], ["done", "agy"]],
+    [["working", "claude"], ["waiting", "claude"], ["done", "claude"]],
+    [["failed", "claude"], ["working", "claude"]],
+    [["working", "claude"], ["done", "claude"]],
     [["waiting", "claude"], ["working", "claude"]],
-    [["working", "agy"]],
+    [["working", "claude"]],
     [],
   ];
   const states = ["asking", "waiting", "working", "asking", "waiting", "idle", "sleeping"];
@@ -95,7 +95,7 @@ export function crowdedState(now: number = T0): StateView {
   ];
   const archons = ids.map((id, i) =>
     arch(id, names[i]!, goals[i]!, states[i]!, now - (i + 1) * MIN, plan[i]!.map(([st, kind], j) =>
-      fam(id, `job${j + 1}`, kind, kind === "agy" ? "high" : null, st, now - (j + 2) * MIN, j === 0 ? 1 : 0))),
+      fam(id, `job${j + 1}`, kind, st, now - (j + 2) * MIN, j === 0 ? 1 : 0))),
   );
   const mk = (seq: number, i: number, kind: string, text: string, choices: string[] = []): Ask => ({
     seq, ts: now - (10 - i) * MIN, archon: ids[i]!, archon_name: names[i]!, agent: ids[i]!, agent_name: names[i]!, kind, text, choices,
@@ -114,16 +114,16 @@ export function crowdedState(now: number = T0): StateView {
   return { seq: 60, archons, asks };
 }
 
-/** The spec's phone worst case: an agy Archon with a long-named Familiar, and the longest state word. */
+/** The spec's phone worst case: an Archon with a long-named Familiar, and the longest state word. */
 export function phoneState(now: number = T0): StateView {
   return {
     seq: 70,
     archons: [
       arch("ailoaios", "Ailoaios", "audit the PII handling", "working", now - 4 * MIN, [
-        fam("ailoaios", "audit-pii", "agy", "high", "paused", now - 7 * MIN, 1),
-        fam("ailoaios", "schema-migration", "claude", null, "in_review", now - 5 * MIN),
-        fam("ailoaios", "lint", "claude", null, "done", now - 30 * MIN),
-      ], [], { kind: "agy", unread: 2 }),
+        fam("ailoaios", "audit-pii", "claude", "paused", now - 7 * MIN, 1),
+        fam("ailoaios", "schema-migration", "claude", "in_review", now - 5 * MIN),
+        fam("ailoaios", "lint", "claude", "done", now - 30 * MIN),
+      ], [], { kind: "claude", unread: 2 }),
       arch("horaios", "Horaios", "audit the logging", "sleeping_requested", now - 1 * MIN, [], [], { kind: "claude", unread: 1 }),
     ],
     asks: [
@@ -139,8 +139,8 @@ export function tightState(now: number = T0): StateView {
     seq: 71,
     archons: [
       arch("sabaoth", "Sabaoth", "ship the login redesign", "working", now - 2 * MIN, [
-        fam("sabaoth", "session-middleware", "claude", null, "in_review", now - 8 * MIN),
-        fam("sabaoth", "tests", "agy", "high", "waiting", now - 6 * MIN, 1),
+        fam("sabaoth", "session-middleware", "claude", "in_review", now - 8 * MIN),
+        fam("sabaoth", "tests", "claude", "waiting", now - 6 * MIN, 1),
       ], [], { kind: "claude", unread: 3 }),
     ],
     asks: [],
@@ -153,7 +153,7 @@ export function sleepyState(now: number = T0): StateView {
     seq: 72,
     archons: [
       arch("horaios", "Horaios", "audit the logging", "sleeping_requested", now - 1 * MIN, [
-        fam("horaios", "session-middleware", "claude", null, "paused", now - 9 * MIN),
+        fam("horaios", "session-middleware", "claude", "paused", now - 9 * MIN),
       ], [], { kind: "claude" }),
     ],
     asks: [],
@@ -166,7 +166,7 @@ export function longState(now: number = T0): StateView {
     seq: 73,
     archons: [
       arch("saklas", "Saklas-the-Blind-Ones", "rename the billing tables", "sleeping_requested", now - 1 * MIN, [
-        fam("saklas", "billing-schema-move", "claude", null, "working", now - 4 * MIN),
+        fam("saklas", "billing-schema-move", "claude", "working", now - 4 * MIN),
       ], [], { kind: "claude", unread: 2 }),
     ],
     asks: [],

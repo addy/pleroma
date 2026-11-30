@@ -152,7 +152,7 @@ export function buildView(s: StateView, nowMs: number, selectedArchon: string | 
 
 // ---- Kamea view model -------------------------------------------------------
 
-export type KameaAgentKind = "archon" | "claude" | "agy" | "other";
+export type KameaAgentKind = "archon" | "claude" | "custom" | "other";
 export type HarmonyWord = "forming" | "harmonic" | "drifting" | "thrashing" | (string & {});
 
 export interface KameaCellView {
@@ -187,7 +187,7 @@ export interface KameaBalanceBar {
 export interface KameaLegendItem {
   symbol: string;
   label: string;
-  tone: "gold" | "attractor" | "void" | "archon" | "claude" | "agy";
+  tone: "gold" | "attractor" | "void" | "archon" | "claude" | "custom";
 }
 
 export interface KameaView {
@@ -213,7 +213,7 @@ const COL_BLOCKS = ["▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const ROW_BAR_W = 4;
 
 function kameaAgentKind(kind: string): KameaAgentKind {
-  if (kind === "archon" || kind === "claude" || kind === "agy") return kind;
+  if (kind === "archon" || kind === "claude" || kind === "custom") return kind;
   return "other";
 }
 
@@ -234,7 +234,7 @@ const KAMEA_LEGEND: KameaLegendItem[] = [
   { symbol: "(v)", label: "void", tone: "void" },
   { symbol: "•", label: "archon", tone: "archon" },
   { symbol: "•", label: "claude", tone: "claude" },
-  { symbol: "•", label: "agy", tone: "agy" },
+  { symbol: "•", label: "custom", tone: "custom" },
 ];
 
 export function buildKameaView(k: Kamea): KameaView {

@@ -45,11 +45,11 @@ export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** The engine an agent runs on, from its kind. A kind this build doesn't know runs on Claude's mark. */
-export type Engine = "claude" | "agy";
+/** The built-in engine an agent runs on. Custom harnesses render their own glyph via customMark. */
+export type Engine = "claude";
 
-export function engineOf(kind: string | undefined): Engine {
-  return kind === "agy" ? "agy" : "claude";
+export function engineOf(_kind: string | undefined): Engine {
+  return "claude";
 }
 
 export type Tone = "asking" | "working" | "waiting" | "idle" | "alarm" | "resting" | "finished" | "review" | "unknown";

@@ -15,7 +15,6 @@ const Fake = struct {
     missing: []const []const u8 = &.{},
     hanging: []const []const u8 = &.{},
     git_out: []const u8 = "git version 2.51.0.windows.2\n",
-    plugins: []const u8 = "[{\"name\":\"pleroma\"}]",
     rex_out: []const u8 = "rex 0.1.0-preview.25\napi: revision 24\n",
     runs: usize = 0,
     wrong_deadline: usize = 0,
@@ -36,7 +35,7 @@ const Fake = struct {
         const exe = argv[0];
         if (named(self.missing, exe)) return error.FileNotFound;
         if (named(self.hanging, exe)) return error.Timeout;
-        const out: []const u8 = if (std.mem.eql(u8, exe, "C:\\fake\\rex.com")) self.rex_out else if (std.mem.eql(u8, exe, "C:\\fake\\claude.exe")) "2.1.0 (Claude Code)\n" else if (std.mem.eql(u8, exe, "C:\\fake\\agy.exe") and argv.len == 4) self.plugins else if (std.mem.eql(u8, exe, "C:\\fake\\agy.exe")) "agy 1.2.3\n" else if (std.mem.eql(u8, exe, "C:\\fake\\git.exe")) self.git_out else if (std.mem.eql(u8, exe, "zig")) "0.17.1\n" else "1.3.0\n";
+        const out: []const u8 = if (std.mem.eql(u8, exe, "C:\\fake\\rex.com")) self.rex_out else if (std.mem.eql(u8, exe, "C:\\fake\\claude.exe")) "2.1.0 (Claude Code)\n" else if (std.mem.eql(u8, exe, "C:\\fake\\git.exe")) self.git_out else if (std.mem.eql(u8, exe, "zig")) "0.17.1\n" else "1.3.0\n";
         return .{ .code = 0, .stdout = out, .stderr = "" };
     }
 };
@@ -67,13 +66,12 @@ const Rig = struct {
         r.arena_state = .init(gpa);
         r.tmp = testing.tmpDir(.{});
         r.root = try r.tmp.dir.realPathFileAlloc(io, ".", r.a());
-        for ([_][]const u8{ "home/.gemini/antigravity-cli", "local/Superlogical/Rex", "work", "other" }) |d| try r.tmp.dir.createDirPath(io, d);
+        for ([_][]const u8{ "home", "local/Superlogical/Rex", "work", "other" }) |d| try r.tmp.dir.createDirPath(io, d);
         r.cwd = try std.fs.path.join(r.a(), &.{ r.root, "work" });
         r.data = try std.fs.path.join(r.a(), &.{ r.root, "data" });
         const q = try std.json.Stringify.valueAlloc(r.a(), r.cwd, .{});
         const qp = try std.json.Stringify.valueAlloc(r.a(), try std.fs.path.join(r.a(), &.{ r.root, "home", "projects" }), .{});
         try r.tmp.dir.writeFile(io, .{ .sub_path = "home/.claude.json", .data = try std.fmt.allocPrint(r.a(), "{{\"projects\":{{{s}:{{\"hasTrustDialogAccepted\":true}},{s}:{{\"hasTrustDialogAccepted\":true}}}}}}", .{ q, qp }) });
-        try r.tmp.dir.writeFile(io, .{ .sub_path = "home/.gemini/antigravity-cli/settings.json", .data = try std.fmt.allocPrint(r.a(), "{{\"trustedWorkspaces\":[{s}]}}", .{q}) });
         try r.tmp.dir.writeFile(io, .{ .sub_path = "local/Superlogical/Rex/config.ini", .data = ini });
         if (skill) {
             try r.tmp.dir.createDirPath(io, "home/.claude/skills/i-have-adhd");
@@ -98,7 +96,6 @@ const Rig = struct {
             .cwd = cwd,
             .rex = "C:\\fake\\rex.com",
             .claude = "C:\\fake\\claude.exe",
-            .agy = "C:\\fake\\agy.exe",
             .git = "C:\\fake\\git.exe",
             .data = r.data,
             .serve_answers = r.serve_answers,
@@ -125,7 +122,7 @@ test "every check passes on a healthy machine (no skill required by default)" {
     try r.init("[client]\nremote_control = true # on\n", false);
     defer r.deinit();
     const list = try r.checks(r.cwd);
-    const names = [_][]const u8{ "rex", "claude", "agy", "remote control", "zig", "bun", "agy plugin", "claude trust", "agy trust", "git", "aeon home", "qrng key", "qrng pool", "ui", "api billing", "serve", "keys" };
+    const names = [_][]const u8{ "rex", "claude", "remote control", "zig", "bun", "claude trust", "git", "aeon home", "qrng key", "qrng pool", "ui", "api billing", "serve", "keys" };
     try testing.expectEqual(names.len, list.len);
     for (names, list) |n, c| {
         try testing.expectEqualStrings(n, c.name);
@@ -140,43 +137,11 @@ test "every check passes on a healthy machine (no skill required by default)" {
     try testing.expectEqual(@as(usize, 0), r.fake.wrong_deadline);
 }
 
-test "single-agent friendly: agy-only or claude-only passes and skips absent agent checks" {
-    // agy-only machine
-    {
-        var r: Rig = undefined;
-        try r.init("[client]\nremote_control = true\n", false);
-        defer r.deinit();
-        r.fake.missing = &.{"C:\\fake\\claude.exe"};
-        const list = try r.checks(r.cwd);
-        try testing.expect(!doctor.anyFailed(list));
-        try testing.expectEqual(doctor.Status.ok, (try Rig.find(list, "claude")).status);
-        try testing.expectEqualStrings("not installed — optional", (try Rig.find(list, "claude")).detail);
-        try testing.expectError(error.NoSuchCheck, Rig.find(list, "claude trust"));
-        try testing.expectEqual(doctor.Status.ok, (try Rig.find(list, "agy plugin")).status);
-        try testing.expectEqual(doctor.Status.ok, (try Rig.find(list, "agy trust")).status);
-    }
-    // claude-only machine
-    {
-        var r: Rig = undefined;
-        try r.init("[client]\nremote_control = true\n", false);
-        defer r.deinit();
-        r.fake.missing = &.{"C:\\fake\\agy.exe"};
-        const list = try r.checks(r.cwd);
-        try testing.expect(!doctor.anyFailed(list));
-        try testing.expectEqual(doctor.Status.ok, (try Rig.find(list, "agy")).status);
-        try testing.expectEqualStrings("not installed — optional", (try Rig.find(list, "agy")).detail);
-        try testing.expectError(error.NoSuchCheck, Rig.find(list, "agy plugin"));
-        try testing.expectError(error.NoSuchCheck, Rig.find(list, "agy trust"));
-        try testing.expectEqual(doctor.Status.ok, (try Rig.find(list, "claude trust")).status);
-    }
-}
-
-test "zero agents found fails with clear harness guidance; custom harness alone passes" {
+test "zero agents found fails with clear harness guidance; custom harness alone passes and skips claude trust" {
     var r: Rig = undefined;
     try r.init("[client]\nremote_control = true\n", false);
     defer r.deinit();
     r.fake.missing = &.{"C:\\fake\\claude.exe"};
-    r.fake.hanging = &.{"C:\\fake\\agy.exe"};
     const list = try r.checks(r.cwd);
     try testing.expect(doctor.anyFailed(list));
     const ag = try Rig.find(list, "agents");
@@ -184,7 +149,7 @@ test "zero agents found fails with clear harness guidance; custom harness alone 
     try testing.expect(std.mem.find(u8, ag.detail, "pleroma harness add copilot") != null);
     try testing.expectEqual(@as(usize, 0), r.fake.wrong_deadline);
 
-    // With a working custom harness on PATH, zero builtins still passes!
+    // With a working custom harness on PATH, zero builtins still passes and claude trust is skipped.
     try r.tmp.dir.createDirPath(io, "bin");
     const bin_leaf = if (platform.is_windows) "bin/copilot.exe" else "bin/copilot";
     try r.tmp.dir.writeFile(io, .{ .sub_path = bin_leaf, .data = "fake" });
@@ -199,6 +164,9 @@ test "zero agents found fails with clear harness guidance; custom harness alone 
     r.harnesses = &.{config.findPreset("copilot").?};
     const list2 = try r.checks(r.cwd);
     try testing.expect(!doctor.anyFailed(list2));
+    try testing.expectEqual(doctor.Status.ok, (try Rig.find(list2, "claude")).status);
+    try testing.expectEqualStrings("not installed — optional", (try Rig.find(list2, "claude")).detail);
+    try testing.expectError(error.NoSuchCheck, Rig.find(list2, "claude trust"));
     try testing.expectEqual(doctor.Status.ok, (try Rig.find(list2, "harness copilot")).status);
 }
 
@@ -247,9 +215,6 @@ test "trust is checked for the given folder" {
     const c = try Rig.find(list, "claude trust");
     try testing.expectEqual(doctor.Status.warn, c.status);
     try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "Claude doesn't trust {s}: summons and Claude spawns there are refused until you open claude there once and accept", .{other}), c.detail);
-    const g = try Rig.find(list, "agy trust");
-    try testing.expectEqual(doctor.Status.warn, g.status);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(r.a(), "agy doesn't trust {s}: agy spawns there are refused until you trust it in agy", .{other}), g.detail);
     const inside = try std.fs.path.join(r.a(), &.{ r.cwd, "deeper" });
     try testing.expectEqual(doctor.Status.ok, (try Rig.find(try r.checks(inside), "claude trust")).status);
 }
@@ -405,7 +370,7 @@ test "the API lines: off, on, used up, and never the key" {
     try testing.expectError(error.NoSuchCheck, Rig.find(list, "api key"));
     try testing.expectError(error.NoSuchCheck, Rig.find(list, "api budget"));
     // The API lines come before serve's.
-    try testing.expectEqualStrings("api billing", list[14].name);
+    try testing.expectEqualStrings("api billing", list[11].name);
 
     // On, with a canary key and $12.40 spent in the rig's month (and some in another).
     const canary = "CANARY-KEY-DO-NOT-LEAK-doctor-api";
@@ -415,12 +380,12 @@ test "the API lines: off, on, used up, and never the key" {
     try r.tmp.dir.writeFile(io, .{ .sub_path = "data/api-spend.json", .data = "{\"v\":1,\"months\":[{\"month\":\"2026-10\",\"spent_musd\":99000000},{\"month\":\"2026-11\",\"spent_musd\":12400000}],\"agents\":[]}" });
     list = try r.checks(r.cwd);
     const want = [_][2][]const u8{ .{ "api billing", "on (config.json)" }, .{ "api key", "found" }, .{ "api budget", "$12.40 of $100 (November)" } };
-    for (want, 14..) |w, i| {
+    for (want, 11..) |w, i| {
         try testing.expectEqualStrings(w[0], list[i].name);
         try testing.expectEqual(doctor.Status.ok, list[i].status);
         try testing.expectEqualStrings(w[1], list[i].detail);
     }
-    try testing.expectEqualStrings("serve", list[17].name);
+    try testing.expectEqualStrings("serve", list[14].name);
     for ([_][]const u8{ try doctor.formatText(r.a(), list), try doctor.formatJson(r.a(), list) }) |out| {
         try testing.expect(std.mem.find(u8, out, "CANARY") == null);
         try testing.expect(std.mem.find(u8, out, "api key") != null);

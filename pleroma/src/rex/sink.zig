@@ -986,7 +986,7 @@ pub const RexSink = struct {
         if (closedOrLost(inf.state)) return self.dropNudgeBecause(agent, why(&buf, "it is {t}", .{inf.state}));
         const nudge = (self.hub.nudgeText(a, agent) catch |err| return self.fail("nudgeText", err)) orelse return self.dropNudgeBecause(agent, "nothing is unread");
         if (self.untaken(a, agent, inf.block)) return self.holdNudge(agent, "an earlier nudge isn't taken yet");
-        if (!nudgeable(inf)) return self.holdNudge(agent, why(&buf, "it is {t}", .{inf.state}));
+        if (!nudgeable(inf, nudge.instruction)) return self.holdNudge(agent, why(&buf, "it is {t}", .{inf.state}));
         const s = inf.session orelse return self.holdNudge(agent, "it has no tab yet");
         const b = inf.block orelse return self.holdNudge(agent, "it has no tab yet");
         const p = self.pane(a, inf, s, b);
@@ -1052,7 +1052,9 @@ pub const RexSink = struct {
     }
 
     /// Call 9: idle, done or error; or no record while the board isn't working or
-    /// blocked and the agent isn't starting. Anything else, a failure included, isn't.
+    /// blocked and the agent isn't starting. A pausing agent with no record also needs a
+    /// board entry: it may have been paused while starting, before its pane ever reported.
+    /// Anything else, a failure included, isn't.
     /// The answer is named for the log.
     fn pane(self: *RexSink, a: Allocator, inf: Info, session: []const u8, block: []const u8) Pane {
         if (self.isStopping()) return .make(false, "stopping", .{});
@@ -1063,7 +1065,10 @@ pub const RexSink = struct {
             .none => blk: {
                 if (inf.state == .starting) break :blk .make(false, "no record while it is starting", .{});
                 const entry = self.board.get(a, block) catch break :blk .make(false, "no record and the board can't be read", .{});
-                const e = entry orelse break :blk .make(true, "no record", .{});
+                const e = entry orelse {
+                    if (inf.state == .pausing) break :blk .make(false, "no record and no board entry while it is pausing", .{});
+                    break :blk .make(true, "no record", .{});
+                };
                 break :blk switch (e.status.state) {
                     .working, .blocked => .make(false, "no record and the board says {t}", .{e.status.state}),
                     else => .make(true, "no record", .{}),
@@ -1382,13 +1387,21 @@ pub const RexSink = struct {
     }
 };
 
-/// Call 10: the agents a nudge may reach.
-fn nudgeable(inf: Info) bool {
+/// Call 10: the agents a nudge may reach. An Archon told to sleep, or a Familiar told to pause,
+/// is reached only to announce that instruction, once (toldToCheckpoint).
+fn nudgeable(inf: Info, instruction: bool) bool {
     return switch (inf.role) {
-        .archon => inf.state == .working or inf.state == .waiting or inf.state == .idle,
-        .familiar => inf.state == .working or inf.state == .waiting or inf.state == .blocked,
+        .archon => inf.state == .working or inf.state == .waiting or inf.state == .idle or toldToCheckpoint(inf, instruction),
+        .familiar => inf.state == .working or inf.state == .waiting or inf.state == .blocked or toldToCheckpoint(inf, instruction),
         .aeon => false,
     };
+}
+
+/// A sleeping_requested Archon or a pausing Familiar whose unread mail holds an instruction that
+/// no notice has announced yet (Hub.Nudge.instruction): new mail alone can't type it again.
+fn toldToCheckpoint(inf: Info, instruction: bool) bool {
+    const closing: model.AgentState = if (inf.role == .archon) .sleeping_requested else .pausing;
+    return instruction and inf.state == closing;
 }
 
 /// Closed or lost: lines and nudges for these agents are dropped.

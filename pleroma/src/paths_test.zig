@@ -160,7 +160,26 @@ test "findOnPath prefers exe over cmd shim on Windows and checks PATH" {
     }
 }
 
-test "claudePath and agyPath follow env > override > PATH > default" {
+test "findOnPath prefers rex.com over the GUI rex.exe in one folder on Windows" {
+    if (!platform.is_windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "rex.exe", .data = "MZ" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "rex.com", .data = "MZ" });
+    var env = Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("PATH", root);
+    const hit = (try paths.findOnPath(arena, testing.io, &env, "rex")).?;
+    try testing.expectEqualStrings(try std.fs.path.join(arena, &.{ root, "rex.com" }), hit);
+    const via = try paths.rexPathWith(arena, testing.io, &env, null);
+    try testing.expectEqualStrings(try std.fs.path.join(arena, &.{ root, "rex.com" }), via);
+}
+
+test "claudePath follows env > override > PATH > default" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -169,18 +188,15 @@ test "claudePath and agyPath follow env > override > PATH > default" {
     defer env.deinit();
     if (platform.is_windows) {
         try env.put("USERPROFILE", "C:\\U");
-        try env.put("LOCALAPPDATA", "C:\\L");
         try testing.expectEqualStrings("C:\\U\\.local\\bin\\claude.exe", try paths.claudePath(arena, testing.io, &env, null));
-        try testing.expectEqualStrings("C:\\L\\agy\\bin\\agy.exe", try paths.agyPath(arena, testing.io, &env, null));
         try testing.expectEqualStrings("C:\\cfg\\claude.exe", try paths.claudePath(arena, testing.io, &env, "C:\\cfg\\claude.exe"));
         try env.put("PLEROMA_CLAUDE", "C:\\env\\claude.exe");
         try testing.expectEqualStrings("C:\\env\\claude.exe", try paths.claudePath(arena, testing.io, &env, "C:\\cfg\\claude.exe"));
     } else {
         try env.put("HOME", "/Users/alice");
         try testing.expectEqualStrings("/cfg/claude", try paths.claudePath(arena, testing.io, &env, "/cfg/claude"));
-        try testing.expectEqualStrings("/cfg/agy", try paths.agyPath(arena, testing.io, &env, "/cfg/agy"));
-        try env.put("PLEROMA_AGY", "/env/agy");
-        try testing.expectEqualStrings("/env/agy", try paths.agyPath(arena, testing.io, &env, "/cfg/agy"));
+        try env.put("PLEROMA_CLAUDE", "/env/claude");
+        try testing.expectEqualStrings("/env/claude", try paths.claudePath(arena, testing.io, &env, "/cfg/claude"));
     }
 }
 

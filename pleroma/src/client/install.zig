@@ -180,7 +180,7 @@ pub fn onPath(path_env: []const u8, dir: []const u8) bool {
 pub fn nextSteps(arena: Allocator, to: []const u8, path_env: ?[]const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
     try out.writer.writeAll("\nnext:\n");
-    for ([_][]const u8{ "agy-plugin --install", "doctor", "up" }) |step| {
+    for ([_][]const u8{ "doctor", "up" }) |step| {
         try out.writer.print("  \"{s}{c}{s}\" {s}\n", .{ to, std.fs.path.sep, exe_name, step });
     }
     if (!onPath(path_env orelse "", to)) {

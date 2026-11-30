@@ -104,12 +104,12 @@ All endpoints listen strictly on `127.0.0.1:<port>` and return JSON (`{ "ok": tr
 | Method & Path | Auth | Purpose |
 |---|---|---|
 | `GET /v1/health` | none | `{ ok, version, pid }` |
-| `GET /v1/state` | user | Full bounded snapshot: `{ ok, seq, archons[], asks[] }` (each Archon/Familiar includes `id`, `name`, `kind`, `harness`, `glyph`, `level`, `state`, `state_since_ms`, `unread`, `rex_session`, `rex_window`, `codex[]`) |
+| `GET /v1/state` | user | Full bounded snapshot: `{ ok, seq, archons[], asks[] }` (each Archon/Familiar includes `id`, `name`, `kind`, `harness`, `glyph`, `state`, `state_since_ms`, `unread`, `rex_session`, `rex_window`, `codex[]`) |
 | `GET /v1/events?since=<seq>` | user | SSE stream emitting `event: changed` + `data: {"seq":N}` on every state change, plus `: keepalive` comments every 10s |
 | `GET /v1/asks` | user | Open Ask Queue items (`seq`, `ts`, `archon`, `archon_name`, `agent`, `agent_name`, `kind`, `text`, `choices`) |
 | `GET /v1/codex?archon=<id>&last=20` | user | Rendered Markdown tail of an Archon's Codex |
 | `GET /v1/kamea/<archon_id>` | user | Quantum Kamea Contract K JSON (square, transform, genesis sigil, latest cast, replay strokes, row/col harmony balance) |
-| `GET /v1/harnesses` | user | Built-in (`claude`, `agy`), preset (`copilot`, `codex`, `opencode`, `gemini`), and custom harnesses with `enabled` & `available` status |
+| `GET /v1/harnesses` | user | Built-in (`claude`), preset (`copilot`, `codex`, `opencode`), and custom harnesses with `enabled` & `available` status |
 | `POST /v1/harnesses` | user | `{ action: "add"|"remove"|"default", name, cmd?, model_flag?, glyph?, description? }` |
 | `POST /v1/command` | user | `{ command: { summon | answer | dismiss | pause | resume | sleep | wake | retire | ... } }` |
 | `POST /v1/jump` | user | `{ ask: <seq> }` or `{ agent: "<id>" }` — asks Rex to focus the agent's session & tab |

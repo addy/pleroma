@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 pub const Identity = union(enum) {
     /// The admin token.
     user: []const u8,
-    agent: struct { id: []const u8, token: []const u8, conversation: ?[]const u8 = null },
+    agent: struct { id: []const u8, token: []const u8 },
 };
 
 pub const Reply = struct { status: u16, body: []const u8, json: std.json.Value };
@@ -102,7 +102,6 @@ pub const Client = struct {
         try headers.append(arena, .{ .name = "Authorization", .value = try std.fmt.allocPrint(arena, "Bearer {s}", .{token}) });
         if (self.identity == .agent) {
             try headers.append(arena, .{ .name = "X-Pleroma-Agent", .value = self.identity.agent.id });
-            if (self.identity.agent.conversation) |c| try headers.append(arena, .{ .name = "X-Pleroma-Conversation", .value = c });
         }
 
         const Race = union(enum) { fetch: anyerror!Fetched, timer: std.Io.Cancelable!void };

@@ -359,8 +359,8 @@ test "hook log lines" {
     try testing.expect(!f.mlog.contains("hunter2"));
 
     // Wire names, as the hook command spells them.
-    _ = try f.hub.hook(a, "sabaoth/fix-auth", .agy, .pre_invocation, input);
-    try testing.expect(f.mlog.contains("debug hook sabaoth/fix-auth agy pre-invocation\n"));
+    _ = try f.hub.hook(a, "sabaoth/fix-auth", .claude, .pre_tool, input);
+    try testing.expect(f.mlog.contains("debug hook sabaoth/fix-auth claude pre-tool\n"));
 
     // An unknown agent logs nothing.
     _ = try f.hub.hook(a, "ghost", .claude, .post_tool, input);
@@ -461,18 +461,6 @@ test "nudgeTaken counts hooks, not time" {
     try ts.ok(.{ .agent = "sabaoth" }, .{ .send = .{ .to = "fix-auth", .text = "three" } });
     try testing.expect(try ts.hub.nudgeTaken(arena, id, m.newest_seq, m.hooks));
     try testing.expect(!try ts.hub.nudgeTaken(arena, id, ts.hub.seq(), (try ts.hub.nudgeText(arena, id)).?.hooks));
-
-    // An agy hook from another conversation doesn't count.
-    const tid = "sabaoth/tests";
-    try ts.ok(.{ .agent = "sabaoth" }, .{ .send = .{ .to = "tests", .text = "hi" } });
-    const c1 = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"conversationId\":\"c1\"}", .{});
-    const c2 = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"conversationId\":\"c2\"}", .{});
-    _ = try ts.hub.hook(arena, tid, .agy, .pre_invocation, c1);
-    const t = (try ts.hub.nudgeText(arena, tid)).?;
-    _ = try ts.hub.hook(arena, tid, .agy, .pre_invocation, c2);
-    try testing.expect(!try ts.hub.nudgeTaken(arena, tid, t.newest_seq, t.hooks));
-    _ = try ts.hub.hook(arena, tid, .agy, .pre_invocation, c1);
-    try testing.expect(try ts.hub.nudgeTaken(arena, tid, t.newest_seq, t.hooks));
 }
 
 test "a launch that isn't a resume drops the agent's hook memory" {

@@ -53,7 +53,7 @@ fn expectArgv(expected: []const []const u8, actual: []const []const u8) !void {
 const rex_path = "rex.com";
 
 fn client(rr: *RecordingRunner, ml: ?*log.MemoryLog) cli.RexCli {
-    return .{ .runner = rr.runner(), .rex_path = rex_path, .log = if (ml) |m| m.log() else .{} };
+    return .{ .runner = rr.runner(), .rex_path = rex_path, .submit_pause_ms = 0, .log = if (ml) |m| m.log() else .{} };
 }
 
 const new_json = "{\"session_id\":\"session:1\",\"initial_windows\":[{\"window_id\":\"window:1.0\",\"block_ids\":[\"block:1\"],\"revision\":3}]}";
@@ -89,9 +89,15 @@ test "typeLine sends the text on stdin, never in argv" {
     defer rr.deinit();
     var c = client(&rr, null);
     try c.rex().typeLine(arena_state.allocator(), "session:1", "block:2", "-rf --all");
-    const call = rr.calls.items[0];
-    try expectArgv(&.{ rex_path, "block", "call", "-s", "session:1", "-b", "block:2", "write", "-" }, call.argv);
-    try testing.expectEqualStrings("{\"data\":\"-rf --all\\r\"}", call.stdin.?);
+    // The text and the Enter are two writes, so a long line is not swallowed as one paste.
+    try testing.expectEqual(@as(usize, 2), rr.calls.items.len);
+    const write_argv: []const []const u8 = &.{ rex_path, "block", "call", "-s", "session:1", "-b", "block:2", "write", "-" };
+    try expectArgv(write_argv, rr.calls.items[0].argv);
+    try testing.expectEqualStrings("{\"data\":\"-rf --all\"}", rr.calls.items[0].stdin.?);
+    try expectArgv(write_argv, rr.calls.items[1].argv);
+    try testing.expectEqualStrings("{\"data\":\"\\r\"}", rr.calls.items[1].stdin.?);
+    try testing.expectEqual(rex.call_timeout_ms, rr.calls.items[0].timeout_ms);
+    try testing.expectEqual(rex.call_timeout_ms, rr.calls.items[1].timeout_ms);
 }
 
 fn statusWith(arena: std.mem.Allocator, body: []const u8) !rex.StatusAnswer {
@@ -314,10 +320,10 @@ test "every call carries the deadline" {
     try r.focusWindow(arena, "s", "w");
     _ = try r.newLayer(arena, "s", "w", .{ 0, 0, 1, 1 }, &.{"a"});
     try r.setLayerState(arena, "s", "layer:1", .minimized);
-    try testing.expectEqual(@as(usize, 14), rr.calls.items.len);
+    try testing.expectEqual(@as(usize, 15), rr.calls.items.len);
     for (rr.calls.items) |call| try testing.expectEqual(rex.call_timeout_ms, call.timeout_ms);
-    try expectArgv(&.{ rex_path, "-C", "C", "do", "--timeout", "4s", "session.select", "session_id=S", "window_id=W" }, rr.calls.items[10].argv);
-    try expectArgv(&.{ rex_path, "window", "focus", "-s", "s", "w" }, rr.calls.items[11].argv);
+    try expectArgv(&.{ rex_path, "-C", "C", "do", "--timeout", "4s", "session.select", "session_id=S", "window_id=W" }, rr.calls.items[11].argv);
+    try expectArgv(&.{ rex_path, "window", "focus", "-s", "s", "w" }, rr.calls.items[12].argv);
     try expectArgv(&.{ rex_path, "window", "rename", "-s", "s", "w", "l" }, rr.calls.items[2].argv);
     try expectArgv(&.{ rex_path, "window", "close", "-s", "s", "w" }, rr.calls.items[3].argv);
     try expectArgv(&.{ rex_path, "kill", "s" }, rr.calls.items[4].argv);

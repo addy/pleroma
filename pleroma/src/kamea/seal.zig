@@ -43,12 +43,11 @@ pub const ember = "#D97757";
 pub const starlight = "#58B8F0";
 pub const amethyst = "#B388EB";
 
-/// Ember for claude, Starlight for agy, Amethyst for custom harnesses, Gold for the Archon.
+/// Ember for claude, Amethyst for custom harnesses, Gold for the Archon.
 pub fn agentColour(k: replay.AgentKind) []const u8 {
     return switch (k) {
         .archon => gold,
         .claude => ember,
-        .agy => starlight,
         .custom => amethyst,
     };
 }
@@ -57,7 +56,6 @@ fn agentLetter(k: replay.AgentKind) u8 {
     return switch (k) {
         .archon => 'a',
         .claude => 'c',
-        .agy => 'g',
         .custom => 'x',
     };
 }
@@ -472,7 +470,7 @@ fn writeSvg(w: *Writer, arena: Allocator, in: SealInput) !void {
     // The legend: agent colours, then the mark of each Codex kind.
     const legend_y = grid_y + span + 3200;
     try w.writeAll("<g class=\"legend\">\n");
-    const agents = [_]replay.AgentKind{ .archon, .claude, .agy };
+    const agents = [_]replay.AgentKind{ .archon, .claude, .custom };
     for (agents, 0..) |a, k| {
         const x = grid_x + @as(i64, @intCast(k)) * 12000;
         try writeLine(w, null, .{ .x = x, .y = legend_y - 400 }, .{ .x = x + 2400, .y = legend_y - 400 }, agentColour(a));
@@ -598,7 +596,7 @@ fn writeAscii(w: *Writer, arena: Allocator, in: SealInput) !void {
         try w.writeAll("Sigil: none\n");
     }
     if (stroke_tokens.items.len > 0) {
-        try w.writeAll("Strokes (value kind/agent; a archon, c claude, g agy):\n");
+        try w.writeAll("Strokes (value kind/agent; a archon, c claude, x custom):\n");
         try writeJoined(w, stroke_tokens.items, " -> ", "  ");
     } else {
         try w.writeAll("Strokes: none\n");

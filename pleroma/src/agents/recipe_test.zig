@@ -2,7 +2,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const recipe = @import("recipe.zig");
 const config = @import("../config.zig");
-const configs = @import("configs.zig");
 const codex = @import("../core/codex.zig");
 const event = @import("../core/event.zig");
 const State = @import("../core/state.zig").State;
@@ -14,7 +13,6 @@ const sep = std.fs.path.sep_str;
 const exes: recipe.Exes = .{
     .pleroma = if (is_win) "C:\\p\\pleroma.exe" else "/p/pleroma",
     .claude = if (is_win) "C:\\c\\claude.exe" else "/c/claude",
-    .agy = if (is_win) "C:\\g\\agy.exe" else "/g/agy",
 };
 const data_root = if (is_win) "C:\\D" else "/D";
 const shared_root = data_root ++ sep ++ "shared";
@@ -92,42 +90,6 @@ test "claude argv has no --add-dir" {
     }
 }
 
-test "agy familiar start and resume" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const fam: recipe.Agent = .{ .id = "sabaoth/scan", .name = "scan", .role = .familiar, .kind = .agy, .archon_id = "sabaoth", .cwd = cwd_root, .conversation_id = "c-1" };
-    const start = try recipe.agentCommand(a, exes, dirs, fam, .start);
-    try expectArgv(&.{
-        exes.agy, "--model", "gemini-4-neon-high", "--mode", "auto", "--add-dir", shared_root,
-        "--settings", configs.agy_settings_arg, "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "sabaoth~scan.md and start.",
-    }, start);
-    const res = try recipe.agentCommand(a, exes, dirs, fam, .@"resume");
-    try testing.expectEqualStrings("--conversation", res[1]);
-    try testing.expectEqualStrings("c-1", res[2]);
-    try testing.expectEqualStrings("Pleroma: you were resumed. Read your Codex at " ++ shared_root ++ sep ++ "codex" ++ sep ++ "sabaoth" ++ sep ++ "scan.md, then call pleroma_inbox.", res[res.len - 1]);
-    var lvl = fam;
-    lvl.level = .xhigh;
-    const x = try recipe.agentCommand(a, exes, dirs, lvl, .start);
-    try testing.expectEqualStrings("gemini-4-neon-xhigh", x[2]);
-}
-
-test "agy archon start and wake" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const agy_archon: recipe.Agent = .{ .id = "iao", .name = "Iao", .role = .archon, .kind = .agy, .archon_id = "iao", .level = .xhigh, .cwd = cwd_root, .conversation_id = "c-9" };
-    const start = try recipe.agentCommand(a, exes, dirs, agy_archon, .start);
-    try expectArgv(&.{
-        exes.agy, "--model", "gemini-4-neon-xhigh", "--mode", "auto", "--add-dir", shared_root,
-        "--settings", configs.agy_settings_arg, "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "iao.md and start.",
-    }, start);
-    const wake = try recipe.agentCommand(a, exes, dirs, agy_archon, .@"resume");
-    try testing.expectEqualStrings("--conversation", wake[1]);
-    try testing.expectEqualStrings("c-9", wake[2]);
-    try testing.expectEqualStrings("Pleroma: you were woken. Read your Codex at " ++ shared_root ++ sep ++ "codex" ++ sep ++ "iao" ++ sep ++ "archon.md, then call pleroma_inbox.", wake[wake.len - 1]);
-}
-
 test "missing ids" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -135,9 +97,7 @@ test "missing ids" {
     var c = archon;
     c.session_id = null;
     try testing.expectError(error.NoSession, recipe.agentCommand(a, exes, dirs, c, .@"resume"));
-    const g: recipe.Agent = .{ .id = "sabaoth/scan", .name = "scan", .role = .familiar, .kind = .agy, .archon_id = "sabaoth", .cwd = cwd_root };
-    try testing.expectError(error.NoConversation, recipe.agentCommand(a, exes, dirs, g, .@"resume"));
-    var bad = g;
+    var bad = archon;
     bad.id = "Bad/Id";
     try testing.expectError(error.InvalidAgentId, recipe.agentCommand(a, exes, dirs, bad, .start));
 }
@@ -148,9 +108,9 @@ test "archon override" {
     const a = arena.allocator();
     const got = try recipe.argv(a, exes, dirs, archon, .start, &.{ "cmd", "/k" });
     try expectArgv(&.{ exes.pleroma, "exec", "--env", "PLEROMA_DATA=" ++ data_root, "sabaoth", "--", "cmd", "/k" }, got);
-    const fam: recipe.Agent = .{ .id = "sabaoth/scan", .name = "scan", .role = .familiar, .kind = .agy, .archon_id = "sabaoth", .cwd = cwd_root };
+    const fam: recipe.Agent = .{ .id = "sabaoth/scan", .name = "scan", .role = .familiar, .kind = .claude, .archon_id = "sabaoth", .cwd = cwd_root, .session_id = sid };
     const f = try recipe.argv(a, exes, dirs, fam, .start, &.{ "cmd", "/k" });
-    try testing.expectEqualStrings(exes.agy, f[6]);
+    try testing.expectEqualStrings(exes.claude, f[6]);
 }
 
 test "paths with spaces and non-ASCII" {
@@ -200,15 +160,6 @@ test "custom harness expands placeholders and supports resume and model" {
     const res = try recipe.agentCommandWith(a, exes, dirs, fam, .@"resume", .{ .custom_harness = spec });
     try testing.expectEqualStrings("--resume", res[1]);
     try testing.expect(std.mem.find(u8, res[8], "Pleroma: you were resumed.") != null);
-}
-
-test "agy_model_prefix is configurable" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const fam: recipe.Agent = .{ .id = "sabaoth/scan", .name = "scan", .role = .familiar, .kind = .agy, .archon_id = "sabaoth", .level = .medium, .cwd = cwd_root };
-    const got = try recipe.agentCommandWith(a, exes, dirs, fam, .start, .{ .agy_model_prefix = "gemini-5-pro" });
-    try testing.expectEqualStrings("gemini-5-pro-medium", got[2]);
 }
 
 test "the Codex path a brief names is the file the Codex sink writes" {

@@ -13,7 +13,7 @@ describe("buildView", () => {
     expect(v.asks[0]).toMatchObject({ tag: "question", age: "2m", archonName: "Sabaoth", keys: "[enter] jump  [a]nswer" });
     expect(v.rows.map((r) => r.key)).toEqual(["a:sabaoth", "f:sabaoth/fix-auth", "f:sabaoth/tests", "a:iao", "f:iao/schema", "f:iao/docs", "a:horaios", "f:horaios/paid"]);
     const tests = v.rows.find((r) => r.key === "f:sabaoth/tests")!;
-    expect(tests).toMatchObject({ engine: "agy", tail: "", unread: 1, name: "tests", branch: "last" });
+    expect(tests).toMatchObject({ engine: "claude", tail: "", unread: 1, name: "tests", branch: "last" });
     expect(v.rows[1]).toMatchObject({ engine: "claude", tail: "", branch: "mid" });
     expect(v.rows[0]).toMatchObject({ engine: "claude", branch: null, tail: "2 fam", tone: "asking" });
     expect(v.asks[0]!.engine).toBe("claude");
@@ -42,11 +42,11 @@ describe("buildView", () => {
   test("engines come from kind", () => {
     const v = buildView(phoneState(), T0, null, 0);
     const row = (key: string) => v.rows.find((r) => r.key === key)!;
-    expect(row("a:ailoaios").engine).toBe("agy");
+    expect(row("a:ailoaios").engine).toBe("claude");
     expect(row("f:ailoaios/schema-migration").engine).toBe("claude");
-    expect(row("f:ailoaios/audit-pii").engine).toBe("agy");
+    expect(row("f:ailoaios/audit-pii").engine).toBe("claude");
     expect(row("a:horaios").engine).toBe("claude");
-    expect(v.asks[0]!.engine).toBe("agy");
+    expect(v.asks[0]!.engine).toBe("claude");
 
     const s = sketchState();
     delete s.archons[0]!.kind;
@@ -198,14 +198,14 @@ describe("buildKameaView", () => {
     // Layer 3: Activity strokes, balance bars and harmony
     expect(kv.cells[0]![0]!.stroke).toBeNull();
     expect(kv.cells[0]![1]!.stroke).toMatchObject({ agentKind: "claude", kind: "note" });
-    expect(kv.cells[0]![2]!.stroke).toMatchObject({ agentKind: "agy", kind: "result" });
+    expect(kv.cells[0]![2]!.stroke).toMatchObject({ agentKind: "custom", kind: "result" });
     expect(kv.cells[1]![1]!.stroke).toMatchObject({ agentKind: "archon", kind: "oracle" });
     expect(kv.rowBars.map((b) => [b.weight, b.rowBar])).toEqual([[2, "████"], [0, "·"], [1, "██"]]);
     expect(kv.colBars.map((b) => [b.weight, b.colGlyph])).toEqual([[0, "·"], [0, "·"], [3, "█"]]);
     expect(kv.harmony).toBe(0.4);
     expect(kv.harmonyPct).toBe("40%");
     expect(kv.harmonyWord).toBe("harmonic");
-    expect(kv.legend.map((l) => l.tone)).toEqual(["gold", "attractor", "void", "archon", "claude", "agy"]);
+    expect(kv.legend.map((l) => l.tone)).toEqual(["gold", "attractor", "void", "archon", "claude", "custom"]);
   });
 
   test("falls back to genesis field when cast is null, and marks only sigil cells", async () => {

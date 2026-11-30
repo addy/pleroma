@@ -58,11 +58,6 @@ echo "==> Installing to $INSTALL_DIR..."
 
 PLEROMA_BIN="$INSTALL_DIR/pleroma"
 
-if command -v agy >/dev/null 2>&1; then
-  echo "==> Detected agy — installing Pleroma agy plugin..."
-  "$PLEROMA_BIN" agy-plugin --install || echo "warn: agy-plugin install failed; retry with: $PLEROMA_BIN agy-plugin --install"
-fi
-
 echo "==> Running pleroma doctor..."
 "$PLEROMA_BIN" doctor || true
 

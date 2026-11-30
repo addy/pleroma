@@ -4,7 +4,6 @@ test {
     _ = @import("agents/files_test.zig");
     _ = @import("agents/git_test.zig");
     _ = @import("agents/launcher_test.zig");
-    _ = @import("agents/plugin_cli_test.zig");
     _ = @import("agents/preflight_test.zig");
     _ = @import("agents/recipe_test.zig");
     _ = @import("agents/review_test.zig");

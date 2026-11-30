@@ -603,8 +603,8 @@ test "a spawn or resume with no billing sends main's bytes, and billing only whe
     }
 
     // Every other field keeps its bytes: the options a spawn can set, as main sent them.
-    _ = try ops.spawn(&c, a, .{ .slug = "full", .agent = .agy, .level = .high, .model = "m", .effort = .low, .worktree = true, .cwd = "C:\\w", .brief_file = "C:\\b.md", .verify = "zig build test", .verify_timeout_s = 60, .review = true });
-    try testing.expectEqualStrings("{\"command\":{\"spawn\":{\"slug\":\"full\",\"agent\":\"agy\",\"level\":\"high\",\"model\":\"m\",\"effort\":\"low\",\"worktree\":true,\"cwd\":\"C:\\\\w\",\"brief_file\":\"C:\\\\b.md\",\"verify\":\"zig build test\",\"verify_timeout_s\":60,\"review\":true}}}", lastBody(&stub));
+    _ = try ops.spawn(&c, a, .{ .slug = "full", .agent = .claude, .model = "m", .effort = .low, .worktree = true, .cwd = "C:\\w", .brief_file = "C:\\b.md", .verify = "zig build test", .verify_timeout_s = 60, .review = true });
+    try testing.expectEqualStrings("{\"command\":{\"spawn\":{\"slug\":\"full\",\"agent\":\"claude\",\"model\":\"m\",\"effort\":\"low\",\"worktree\":true,\"cwd\":\"C:\\\\w\",\"brief_file\":\"C:\\\\b.md\",\"verify\":\"zig build test\",\"verify_timeout_s\":60,\"review\":true}}}", lastBody(&stub));
 }
 
 fn lastBody(stub: *Stub) []const u8 {

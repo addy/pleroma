@@ -1,5 +1,5 @@
-//! pleroma hook <claude|agy> <event>: the fail-open relay between an agent's
-//! harness and the server's hook decisions. It exits 0 and never writes stderr.
+//! pleroma hook claude <event>: the fail-open relay between Claude Code's
+//! hooks and the server's hook decisions. It exits 0 and never writes stderr.
 
 const std = @import("std");
 const rt = @import("../rt.zig");
@@ -76,7 +76,7 @@ fn build(arena: Allocator, obj: std.json.ObjectMap, with_tool_input: bool) ![]co
     var out: std.Io.Writer.Allocating = .init(arena);
     var s: std.json.Stringify = .{ .writer = &out.writer };
     try s.beginObject();
-    for ([_][]const u8{ "hook_event_name", "hookEventName", "tool_name", "stop_hook_active", "prompt", "conversationId" }) |key| {
+    for ([_][]const u8{ "hook_event_name", "hookEventName", "tool_name", "stop_hook_active", "prompt" }) |key| {
         var value = obj.get(key) orelse continue;
         if (std.mem.eql(u8, key, "prompt") and value == .string) value = .{ .string = cut(value.string, max_prompt) };
         try s.objectField(key);

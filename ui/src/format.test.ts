@@ -72,7 +72,6 @@ describe("tzOffset", () => {
 });
 
 test("engineOf", () => {
-  expect(engineOf("agy")).toBe("agy");
   expect(engineOf("claude")).toBe("claude");
   expect(engineOf(undefined)).toBe("claude");
   expect(engineOf("codex")).toBe("claude");

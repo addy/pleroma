@@ -57,11 +57,3 @@ test "the same seed gives the same tokens and ids" {
     try std.testing.expectEqualSlices(u8, &identity.mint(p1.random()), &identity.mint(p2.random()));
     try std.testing.expectEqualSlices(u8, &identity.uuidV4(p1.random()), &identity.uuidV4(p2.random()));
 }
-
-test "checkConversation" {
-    try std.testing.expectEqual(identity.ConversationCheck.ok, identity.checkConversation(null, null));
-    try std.testing.expectEqual(identity.ConversationCheck.ok, identity.checkConversation("c1", null));
-    try std.testing.expectEqual(identity.ConversationCheck.ok, identity.checkConversation("c1", "c1"));
-    try std.testing.expectEqual(identity.ConversationCheck.unbound, identity.checkConversation(null, "c1"));
-    try std.testing.expectEqual(identity.ConversationCheck.mismatch, identity.checkConversation("c1", "c2"));
-}

@@ -25,3 +25,8 @@ qrng-pool.bin
 .env
 .env.*
 !.env.example
+
+# Development plans, specs and spikes stay out of the public tree
+docs/superpowers/
+docs/spikes/
+spikes/

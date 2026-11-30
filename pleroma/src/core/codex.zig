@@ -170,10 +170,15 @@ fn writeTail(w: *Writer, state: *const State, entries: []const *const Entry, max
     }
 }
 
-/// "claude", "agy" or "agy high".
+/// "claude" or the custom harness name (fallback "custom").
 fn writeRunsOn(w: *Writer, agent: *const Agent) !void {
+    if (agent.kind == .custom) {
+        if (agent.harness) |h| {
+            try w.writeAll(h);
+            return;
+        }
+    }
     try w.writeAll(@tagName(agent.kind));
-    if (agent.level) |l| try w.print(" {s}", .{@tagName(l)});
 }
 
 /// Entry text after its prefix: trailing whitespace trimmed, and every line
