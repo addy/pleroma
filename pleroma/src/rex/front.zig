@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const keys = @import("../ui/keys.zig");
+const model = @import("../core/model.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -20,11 +21,20 @@ pub const Front = struct {
     }
 };
 
-/// True when label is the Archon's tab title, "◆ <name> · <state>".
+/// The Archon prefix tab titles had before the role icons: a tab opened then keeps it until
+/// its next state change retitles it.
+pub const legacy_archon_prefix = "◆ ";
+
+/// True when label is the Archon's tab title, "<crown> <name> · <state>", or the same with
+/// legacy_archon_prefix.
 pub fn isArchonTab(label: []const u8, name: []const u8) bool {
-    const glyph = "◆ ";
-    if (!std.mem.startsWith(u8, label, glyph)) return false;
-    const rest = label[glyph.len..];
+    const prefix = model.archon_icon ++ " ";
+    const rest = if (std.mem.startsWith(u8, label, prefix))
+        label[prefix.len..]
+    else if (std.mem.startsWith(u8, label, legacy_archon_prefix))
+        label[legacy_archon_prefix.len..]
+    else
+        return false;
     return std.mem.startsWith(u8, rest, name) and std.mem.startsWith(u8, rest[name.len..], " · ");
 }
 

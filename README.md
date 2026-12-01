@@ -1,3 +1,5 @@
+![Pleroma](docs/press-kit/01-hero-banner.jpg)
+
 # Pleroma
 
 Hub-and-spoke coding agent orchestration for the [Rex terminal](https://superlogical.com/) on macOS and Windows.
@@ -6,23 +8,39 @@ Pleroma pairs a standalone Zig control plane (`pleroma`) with an optional OpenTU
 
 ## How it works
 
-```
-             Human ──► Pleroma · UI (Ask Queue)
-                              │ HTTP + SSE (127.0.0.1)
-                              ▼
-     Rex Terminal ◄───► pleroma serve ◄───► events.jsonl & Codex
-                              │ MCP / CLI
-                              ▼
-               ◆ Archon (1 Rex session per goal)
-                 ├── ◇ Familiar (1 Rex tab per task)
-                 └── Horos (optional review gate)
+```mermaid
+flowchart TB
+    you(["You"])
+    ui["Pleroma · UI<br/>Ask Queue"]
+    serve["pleroma serve<br/>hub · event log · Codex"]
+    rex["Rex terminal"]
+    gh["GitHub<br/>optional approvals"]
+    subgraph session ["One Rex session per goal"]
+        archon["Archon<br/>plans the goal"]
+        famA["Familiar<br/>one tab per task"]
+        famB["Familiar"]
+    end
+    horos["Aeon Horos<br/>optional reviewer"]
+
+    you <-->|"answers, approvals"| ui
+    ui <-->|"HTTP + SSE"| serve
+    serve <-->|"tabs, titles, input"| rex
+    serve <-->|"MCP: asks, mail, Codex"| session
+    archon -->|spawns| famA
+    archon -->|spawns| famB
+    famA -->|finished work| horos
+    horos -->|pass| archon
+    horos -->|"fix notes"| famA
+    serve -.->|"runs what you approve"| gh
 ```
 
-- **Archon (`◆`)** — Long-lived goal orchestrator running in its own Rex session. Breaks down a goal, spawns Familiars, and escalates decisions to you. Only you can retire an Archon.
-- **Familiar (`◇`)** — Task-scoped worker bound to one Archon in its own Rex tab. Supports automated **Verify Gates** (`--verify`) before work is accepted.
-- **Horos (Review Gate)** — Optional verifier agent (`--review`) that inspects completed Familiar work packets and workspace diffs, returning `pass` or `fix` before handoff.
+- <img src="docs/icons/archon.svg" height="16" alt=""> **Archon** — Long-lived goal orchestrator running in its own Rex session. Breaks down a goal, spawns Familiars, and escalates decisions to you. Only you can retire an Archon.
+- <img src="docs/icons/familiar.svg" height="16" alt=""> **Familiar** — Task-scoped worker bound to one Archon in its own Rex tab. Supports automated **Verify Gates** (`--verify`) before work is accepted.
+- <img src="docs/icons/aeon.svg" height="16" alt=""> **Aeon (Horos)** — Optional reviewer (`--review`) that inspects a finished Familiar's work packet and workspace diff, returning `pass` to the Archon, or `fix` notes to the same Familiar.
 - **Codex** — Append-only Markdown ledger of notes, decisions, results, checkpoints, and changed files shared per Archon.
-- **Ask Queue** — Every agent question, blocked prompt, or alert lands in one prioritized queue in `Pleroma · UI`. Answer inline or jump straight to the agent's Rex tab.
+- **Ask Queue** — Every agent question, blocked prompt, approval, or alert lands in one prioritized queue in `Pleroma · UI`. Answer inline or jump straight to the agent's Rex tab.
+
+Rex tab titles mark each role with these icons, drawn from the Nerd Font Rex includes. `pleroma status` uses the crown and the star, and `Pleroma · UI` marks Aeons with the star.
 
 ## Requirements
 

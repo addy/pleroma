@@ -68,7 +68,8 @@ export const mark = {
   segEnd: g(0xE0B0), // pl-left_hard_divider, ends a header segment
   capLeft: g(0xE0B6), // ple-left_half_circle_thick, opens the link pill
   capRight: g(0xE0B4), // ple-right_half_circle_thick, closes it
-} as const satisfies { goal: Icon; finished: Icon; unread: Icon; moreUp: Icon; moreDown: Icon; asks: string; segEnd: string; capLeft: string; capRight: string };
+  aeon: g(0xF0AE2), // md-star_four_points, before an Aeon's name (its tab title has it too)
+} as const satisfies { goal: Icon; finished: Icon; unread: Icon; moreUp: Icon; moreDown: Icon; asks: string; segEnd: string; capLeft: string; capRight: string; aeon: string };
 
 export const engineIcon = (e: Engine): Icon => ENGINE[e];
 
@@ -90,5 +91,5 @@ export const ALL_GLYPHS: readonly string[] = [
   ...Object.values(LINK).map((i) => i.glyph),
   ...Object.values(CODEX).map((i) => i.glyph),
   mark.goal.glyph, mark.finished.glyph, mark.unread.glyph, mark.moreUp.glyph, mark.moreDown.glyph,
-  mark.asks, mark.segEnd, mark.capLeft, mark.capRight,
+  mark.asks, mark.segEnd, mark.capLeft, mark.capRight, mark.aeon,
 ];

@@ -34,6 +34,7 @@ const paths = @import("paths.zig");
 const run = @import("rex/run.zig");
 const cli = @import("rex/cli.zig");
 const rx = @import("rex/rex.zig");
+const model = @import("core/model.zig");
 const store = @import("server/store.zig");
 const testkit = @import("server/testkit.zig");
 const stream = @import("billing/stream.zig");
@@ -1258,7 +1259,7 @@ const Live = struct {
             const cap = self.captureWith(ta, b, "· turn ended · $", 30_000);
             self.check("1. the tab shows the runner's \"> Read your brief\" and a \"· turn ended · $\" line", has(cap, "> Read your brief") and has(cap, "· turn ended · $"), "\"> Read your brief\": {}, \"· turn ended · $\": {}", .{ has(cap, "> Read your brief"), has(cap, "· turn ended · $") });
             self.pump();
-            self.check("1. its tab title has the $ mark", self.labelSeen("◇ " ++ paid_slug ++ " $"), "labels seen: {d}", .{self.labels.count()});
+            self.check("1. its tab title has the $ mark", self.labelSeen(model.familiar_icon ++ " " ++ paid_slug ++ " $"), "labels seen: {d}", .{self.labels.count()});
         }
         // From here only the conversation holds the code word.
         const p = try std.fmt.allocPrint(a, "{s}\\{s}", .{ self.live, brief_rel });

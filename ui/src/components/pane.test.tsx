@@ -13,6 +13,8 @@ import { defaultHarnessesView } from "../../dev/fake-server";
 import { phoneView } from "../../dev/phone-view";
 import type { Kamea, StateView } from "../api/types";
 
+const STAR = String.fromCodePoint(0xF0AE2); // md-star_four_points: an Aeon
+
 const KEYS = "[enter] jump  [a]nswer  [k]amea  [s]ummon  [?] help";
 const CONTRACT_K_PATH = resolve(import.meta.dir, "../../../pleroma/test/fixtures/kamea/contract-k.json");
 
@@ -777,10 +779,10 @@ test("phone width keeps everything today shows in full", async () => {
 test("the AEONS block sits between ASKS and ARCHONS", async () => {
   const t = await draw(props(aeonState()), 120, 30);
   const f = t.captureCharFrame();
-  for (const s of ["AEONS", "✧ Horos", "working", "Verifier"]) expect(f).toContain(s);
+  for (const s of ["AEONS", STAR + " Horos", "working", "Verifier"]) expect(f).toContain(s);
   expect(rowOf(f, "ASKS")).toBeLessThan(rowOf(f, "AEONS"));
   expect(rowOf(f, "AEONS")).toBeLessThan(rowOf(f, "ARCHONS"));
-  expect(lines(f).filter((l) => l.includes("✧ Horos")).length).toBe(2); // the ask row and the AEONS row
+  expect(lines(f).filter((l) => l.includes(STAR + " Horos")).length).toBe(2); // the ask row and the AEONS row
   await close(t);
   const plain = await draw(props(sketchState()), 120, 30);
   expect(plain.captureCharFrame()).not.toContain("AEONS");
@@ -791,11 +793,11 @@ test("Horos's review line shows inside the AEONS box, with his logo and state ic
   const t = await draw(props(reviewState()), 120, 30);
   const f = t.captureCharFrame();
   const top = rowOf(f, "AEONS"), end = rowOf(f, "ARCHONS");
-  const row = lines(f).findIndex((l, i) => i > top && i < end && l.includes("✧ Horos"));
+  const row = lines(f).findIndex((l, i) => i > top && i < end && l.includes(STAR + " Horos"));
   expect(row).toBeGreaterThan(top);
   const l = lines(f)[row]!;
   expect(l).toContain("reviewing sabaoth/fix-auth · round 2 · 1 queued");
-  expect(l).toContain(`${C} ✧ Horos`);
+  expect(l).toContain(`${C} ${STAR} Horos`);
   expect(l).toContain(`${stateIcon("working").glyph} working`);
   await close(t);
 });

@@ -3,23 +3,28 @@ const m = @import("model.zig");
 
 const t = std.testing;
 
+// The role icons (Nerd Fonts 3.4.0): md-crown, md-owl, md-star_four_points.
+const crown_icon = "\u{F01A5}";
+const owl_icon = "\u{F03D2}";
+const star_icon = "\u{F0AE2}";
+
 test "title formats each role" {
     var arena_state = std.heap.ArenaAllocator.init(t.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    try t.expectEqualStrings("◆ Sabaoth · asking", try m.title(a, .archon, "Sabaoth", .claude, .asking));
-    try t.expectEqualStrings("◇ fix-auth · working", try m.title(a, .familiar, "fix-auth", .claude, .working));
-    try t.expectEqualStrings("◆ Iao · sleeping requested", try m.title(a, .archon, "Iao", .claude, .sleeping_requested));
-    try t.expectEqualStrings("◆ Sabaoth ◈ · working", try m.title(a, .archon, "Sabaoth", .custom, .working));
-    try t.expectEqualStrings("◇ bot ◎ · working", try m.titleWithGlyph(a, .familiar, "bot", .custom, "◎", .working));
+    try t.expectEqualStrings(crown_icon ++ " Sabaoth · asking", try m.title(a, .archon, "Sabaoth", .claude, .asking));
+    try t.expectEqualStrings(owl_icon ++ " fix-auth · working", try m.title(a, .familiar, "fix-auth", .claude, .working));
+    try t.expectEqualStrings(crown_icon ++ " Iao · sleeping requested", try m.title(a, .archon, "Iao", .claude, .sleeping_requested));
+    try t.expectEqualStrings(crown_icon ++ " Sabaoth ◈ · working", try m.title(a, .archon, "Sabaoth", .custom, .working));
+    try t.expectEqualStrings(owl_icon ++ " bot ◎ · working", try m.titleWithGlyph(a, .familiar, "bot", .custom, "◎", .working));
 }
 
 test "billedTitle marks an API Familiar with $" {
     var arena_state = std.heap.ArenaAllocator.init(t.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    try t.expectEqualStrings("◇ fix-auth $ · working", try m.billedTitle(a, .familiar, "fix-auth", .claude, .api, .working));
-    try t.expectEqualStrings("◇ bot ◈ $ · waiting", try m.billedTitle(a, .familiar, "bot", .custom, .api, .waiting));
+    try t.expectEqualStrings(owl_icon ++ " fix-auth $ · working", try m.billedTitle(a, .familiar, "fix-auth", .claude, .api, .working));
+    try t.expectEqualStrings(owl_icon ++ " bot ◈ $ · waiting", try m.billedTitle(a, .familiar, "bot", .custom, .api, .waiting));
     try t.expectEqualStrings(
         try m.title(a, .familiar, "fix-auth", .claude, .working),
         try m.billedTitle(a, .familiar, "fix-auth", .claude, .subscription, .working),
@@ -86,7 +91,7 @@ test "in_review is a live Familiar state that keeps its token" {
     try t.expect(!m.expectsExit(.in_review));
     try t.expect(!m.isFinal(.in_review));
     try t.expectEqualStrings("in review", m.stateWord(.in_review));
-    try t.expectEqualStrings("◇ fix-auth · in review", try m.title(arena_state.allocator(), .familiar, "fix-auth", .claude, .in_review));
+    try t.expectEqualStrings(owl_icon ++ " fix-auth · in review", try m.title(arena_state.allocator(), .familiar, "fix-auth", .claude, .in_review));
 }
 
 test "state classes" {
@@ -174,6 +179,6 @@ test "the Aeon list and what an Aeon may be" {
         try t.expectEqual(live, m.isLiveAeon(s));
         if (valid) try t.expect(!m.isFinal(s));
     }
-    try t.expectEqualStrings("✧ Horos · working", try m.title(a, .aeon, "Horos", .claude, .working));
-    try t.expectEqualStrings("✧ Horos ◈ · idle", try m.title(a, .aeon, "Horos", .custom, .idle));
+    try t.expectEqualStrings(star_icon ++ " Horos · working", try m.title(a, .aeon, "Horos", .claude, .working));
+    try t.expectEqualStrings(star_icon ++ " Horos ◈ · idle", try m.title(a, .aeon, "Horos", .custom, .idle));
 }

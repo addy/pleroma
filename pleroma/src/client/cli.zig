@@ -460,7 +460,7 @@ fn status(c: *const Client, arena: Allocator) !Outcome {
             try std.fmt.allocPrint(arena, " {s}", .{if (archon.glyph) |g| (if (g.len > 0) g else config.default_custom_glyph) else config.default_custom_glyph})
         else
             "";
-        try out.print(arena, "\u{25C6} {s}{s} \u{00B7} {s}", .{ archon.name, mark, word(archon.state) });
+        try out.print(arena, model.archon_icon ++ " {s}{s} \u{00B7} {s}", .{ archon.name, mark, word(archon.state) });
         var live: usize = 0;
         for (archon.familiars) |f| {
             if (std.meta.stringToEnum(model.AgentState, f.state)) |s| if (model.isLiveFamiliar(s)) {
@@ -471,7 +471,7 @@ fn status(c: *const Client, arena: Allocator) !Outcome {
     }
     for (v.aeons) |aeon| {
         try out.append(arena, '\n');
-        try out.print(arena, "\u{2727} {s} \u{00B7} {s}", .{ aeon.name, word(aeon.state) });
+        try out.print(arena, model.aeon_icon ++ " {s} \u{00B7} {s}", .{ aeon.name, word(aeon.state) });
     }
     if (v.asks.len > 0) {
         try out.appendSlice(arena, "\n\nOpen asks:");

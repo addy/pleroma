@@ -8,7 +8,7 @@ const cp = (g: string) => g.codePointAt(0)!;
 // A glyph outside this list (e.g. cod-claude, U+EC82, 3.5+) is a deliberate change to this test.
 const NERD_3_4_0 = new Set([0xF06C4, 0xF1738, 0xF14DE, 0xF0493, 0xF051F, 0xF0176, 0xF0208, 0xF0029,
   0xF03E5, 0xF04B2, 0xF05E0, 0xF0159, 0xF003C, 0xF02D7, 0xF0E47, 0xF0318, 0xF031A, 0xF0319, 0xF08C9, 0xF039E,
-  0xF029B, 0xF023C, 0xF00C0, 0xF0222, 0xF1741, 0xF0B2F, 0xF0143, 0xF0140, 0xF01EE, 0xE0B0, 0xE0B6, 0xE0B4, 0xF0565]);
+  0xF029B, 0xF023C, 0xF00C0, 0xF0222, 0xF1741, 0xF0B2F, 0xF0143, 0xF0140, 0xF01EE, 0xE0B0, 0xE0B6, 0xE0B4, 0xF0565, 0xF0AE2]);
 
 test("every glyph is one column and in Nerd Fonts 3.4.0", () => {
   expect(ALL_GLYPHS.length).toBeGreaterThan(0);
@@ -67,6 +67,7 @@ test("marks", () => {
   expect(mark.moreUp).toEqual({ glyph: String.fromCodePoint(0xF0143), color: ui.dim });
   expect(mark.moreDown).toEqual({ glyph: String.fromCodePoint(0xF0140), color: ui.dim });
   expect(cp(mark.asks)).toBe(0xF1738);
+  expect(cp(mark.aeon)).toBe(0xF0AE2); // md-star_four_points, before an Aeon's name
   expect(cp(mark.segEnd)).toBe(0xE0B0);
   expect(cp(mark.capLeft)).toBe(0xE0B6);
   expect(cp(mark.capRight)).toBe(0xE0B4);

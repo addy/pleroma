@@ -34,7 +34,7 @@ test "summon, status and asks from the CLI" {
 
     const st = try testkit.runExe(arena, &d, &.{"status"}, .{});
     try testing.expectEqual(@as(u8, 0), st.code);
-    try expectHas(st.out, "\u{25C6} Sabaoth \u{00B7} working");
+    try expectHas(st.out, "\u{F01A5} Sabaoth \u{00B7} working");
 
     const asks = try testkit.runExe(arena, &d, &.{"asks"}, .{});
     try testing.expectEqual(@as(u8, 0), asks.code);
@@ -372,7 +372,7 @@ test "status lists an Archon and an Aeon together" {
 
     const st = try testkit.runExe(arena, &d, &.{"status"}, .{});
     try testing.expectEqual(@as(u8, 0), st.code);
-    try testing.expectEqualStrings("\u{25C6} Sabaoth \u{00B7} working\n\u{2727} Horos \u{00B7} starting\n", st.out);
+    try testing.expectEqualStrings("\u{F01A5} Sabaoth \u{00B7} working\n\u{F0AE2} Horos \u{00B7} starting\n", st.out);
 }
 
 test "an Aeon from the CLI: sleep, wake, status and asks" {
@@ -402,7 +402,7 @@ test "an Aeon from the CLI: sleep, wake, status and asks" {
 
     const st = try testkit.runExe(arena, &d, &.{"status"}, .{});
     try testing.expectEqual(@as(u8, 0), st.code);
-    try expectHas(st.out, "No Archons.\n\u{2727} Horos \u{00B7} starting");
+    try expectHas(st.out, "No Archons.\n\u{F0AE2} Horos \u{00B7} starting");
 
     try ts.ok(.system, .{ .program_status = .{ .agent = "horos", .status = .{ .state = .blocked } } });
     ts.hub.drain();

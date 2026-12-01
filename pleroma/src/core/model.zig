@@ -275,7 +275,14 @@ pub fn stateWord(s: AgentState) []const u8 {
     };
 }
 
-/// The tab title: a role glyph, the name, an optional agent mark, then the state.
+/// The role icons in tab titles (Nerd Fonts 3.4.0, which Rex falls back to): md-crown,
+/// md-owl and md-star_four_points. Written as escapes: editors don't show private-use
+/// characters.
+pub const archon_icon = "\u{F01A5}";
+pub const familiar_icon = "\u{F03D2}";
+pub const aeon_icon = "\u{F0AE2}";
+
+/// The tab title: a role icon, the name, an optional agent mark, then the state.
 pub fn title(arena: Allocator, role: Role, display: []const u8, kind: AgentKind, s: AgentState) ![]u8 {
     return billedTitleWithGlyph(arena, role, display, kind, null, .subscription, s);
 }
@@ -293,9 +300,9 @@ pub fn billedTitle(arena: Allocator, role: Role, display: []const u8, kind: Agen
 /// Like `billedTitle`, allowing a custom harness glyph override (defaults to `"◈"` when `.custom`).
 pub fn billedTitleWithGlyph(arena: Allocator, role: Role, display: []const u8, kind: AgentKind, glyph_override: ?[]const u8, billing: Billing, s: AgentState) ![]u8 {
     const glyph = switch (role) {
-        .archon => "◆",
-        .familiar => "◇",
-        .aeon => "✧",
+        .archon => archon_icon,
+        .familiar => familiar_icon,
+        .aeon => aeon_icon,
     };
     const mark_sep, const mark = switch (kind) {
         .claude => .{ "", "" },

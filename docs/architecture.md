@@ -24,9 +24,9 @@ Pleroma is a single-user, hub-and-spoke multi-agent orchestration platform built
          ▼                              ▼
 ┌───────────────────────────────────────────────────────┐
 │               Agent Tabs (via pleroma exec)           │
-│  ◆ Archon (1 Rex session)                             │
-│    ├── ◇ Familiar (Claude Code · native hooks + MCP)  │
-│    └── ◇ Familiar ◈ (Copilot / Codex / custom CLI)    │
+│  Archon (1 Rex session)                               │
+│    ├── Familiar (Claude Code · native hooks + MCP)    │
+│    └── Familiar ◈ (Copilot / Codex / custom CLI)      │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -43,13 +43,13 @@ Pleroma is a single-user, hub-and-spoke multi-agent orchestration platform built
 
 ## 2. Hierarchy & Lifecycle
 
-### Archons (`◆`)
-- One Archon owns one goal and lives in its own Rex session (`◆ <Name>`).
+### <img src="icons/archon.svg" height="16" alt=""> Archons
+- One Archon owns one goal and lives in its own Rex session (`Archon <Name>`). Its tab title starts with the crown icon; a Familiar's with the owl, an Aeon's with the four-point star (see [icons](icons/README.md)).
 - Pool names draw from the seven Ophite Archons (`Ialdabaoth`, `Iao`, `Sabaoth`, `Adonaios`, `Astaphaios`, `Ailoaios`, `Horaios`). Summoning with no `--name` draws a free name by lot via the Quantum Kamea.
 - States: `working`, `waiting`, `asking`, `idle`, `sleeping_requested`, `sleeping`, `retired`, `lost`.
 - Lifecycle commands: `summon`, `sleep`, `wake`, `retire` (user-only; waits for sleep checkpoint before retiring and drawing the Seal of Completion).
 
-### Familiars (`◇`)
+### <img src="icons/familiar.svg" height="16" alt=""> Familiars
 - Task-scoped workers spawned by an Archon (`pleroma_spawn`), each running in a dedicated tab inside its Archon's Rex session.
 - States: `starting`, `working`, `waiting`, `blocked`, `in_review`, `pausing`, `paused`, `done`, `failed`, `lost`.
 - Limits (default): up to 4 live Familiars per Archon, 12 total.

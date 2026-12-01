@@ -2,14 +2,27 @@ const std = @import("std");
 const front = @import("front.zig");
 const testing = std.testing;
 
+// The role icons (Nerd Fonts 3.4.0): md-crown, md-owl, md-star_four_points.
+const crown_icon = "\u{F01A5}";
+const owl_icon = "\u{F03D2}";
+const star_icon = "\u{F0AE2}";
+
 test "isArchonTab matches the Archon's own tab title only" {
-    try testing.expect(front.isArchonTab("◆ Sabaoth · asking", "Sabaoth"));
-    try testing.expect(front.isArchonTab("◆ Sabaoth · waiting", "Sabaoth"));
-    try testing.expect(!front.isArchonTab("◇ Sabaoth · working", "Sabaoth")); // a Familiar's glyph
-    try testing.expect(!front.isArchonTab("◆ Sabaoth-2 · idle", "Sabaoth"));
-    try testing.expect(!front.isArchonTab("◆ Iao · idle", "Sabaoth"));
+    try testing.expect(front.isArchonTab(crown_icon ++ " Sabaoth · asking", "Sabaoth"));
+    try testing.expect(front.isArchonTab(crown_icon ++ " Sabaoth · waiting", "Sabaoth"));
+    try testing.expect(!front.isArchonTab(owl_icon ++ " Sabaoth · working", "Sabaoth")); // a Familiar's icon
+    try testing.expect(!front.isArchonTab(star_icon ++ " Sabaoth · working", "Sabaoth")); // an Aeon's icon
+    try testing.expect(!front.isArchonTab(crown_icon ++ " Sabaoth-2 · idle", "Sabaoth"));
+    try testing.expect(!front.isArchonTab(crown_icon ++ " Iao · idle", "Sabaoth"));
+    try testing.expect(!front.isArchonTab(crown_icon ++ "Sabaoth · idle", "Sabaoth")); // no space after the icon
     try testing.expect(!front.isArchonTab("Sabaoth", "Sabaoth"));
     try testing.expect(!front.isArchonTab("", "Sabaoth"));
+}
+
+test "isArchonTab still knows a tab titled before the icon change" {
+    try testing.expect(front.isArchonTab("◆ Sabaoth · waiting", "Sabaoth"));
+    try testing.expect(!front.isArchonTab("◆ Iao · waiting", "Sabaoth"));
+    try testing.expect(!front.isArchonTab("◇ Sabaoth · working", "Sabaoth")); // an old Familiar tab
 }
 
 test "labelOfTitle drops the app's suffix" {

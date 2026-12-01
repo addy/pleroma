@@ -4,6 +4,11 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const model = @import("../core/model.zig");
+
+// The role icons (Nerd Fonts 3.4.0): md-crown, md-owl, md-star_four_points.
+const crown_icon = "\u{F01A5}";
+const owl_icon = "\u{F03D2}";
+const star_icon = "\u{F0AE2}";
 const state_mod = @import("../core/state.zig");
 const testkit = @import("../server/testkit.zig");
 const rx = @import("rex.zig");
@@ -386,11 +391,11 @@ test "nudges skip asking Archons, busy panes, fresh idles and the tab the user i
     // The app attaches to every session (P5 facts), so being shown in it means nothing now.
     r.fake.setApps(&.{.{ .id = "client:b", .label = "B", .sessions = &.{"session:1"} }});
     r.fake.setActive("session:1", "window:1");
-    r.front_label = "◆ Sabaoth · waiting";
+    r.front_label = crown_icon ++ " Sabaoth · waiting";
     r.poll(true);
     try testing.expect(!r.fake.hasCall("typeLine")); // the user is at its tab, and using it
 
-    r.front_label = "◇ fix-auth · working";
+    r.front_label = owl_icon ++ " fix-auth · working";
     r.poll(true);
     try testing.expect(r.fake.hasCall("typeLine session:1 block:1 📬 1 new message from fix-auth. Call pleroma_inbox."));
 
@@ -1111,7 +1116,7 @@ test "the Archon's nudge gates are logged" {
     r.poll(true);
     try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth: idle for less than 10 s"));
     r.at(20_000);
-    r.front_label = "◆ Sabaoth · idle";
+    r.front_label = "◆ Sabaoth · idle"; // titled before the icon change: still its tab
     r.poll(true);
     try testing.expect(r.ts.mlog.contains("rex: held a nudge for sabaoth: its tab is in front, and in use"));
     r.front_label = null;
@@ -1454,7 +1459,7 @@ test "an API Familiar's tab is labelled with $" {
     r.sink.drain();
     try r.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "paid", .agent = .claude, .billing = .api } });
     _ = try r.open("sabaoth/paid");
-    try testing.expect(r.fake.hasCall("openTab session:1 \u{25C7} paid $ \u{00B7} starting C:\\w"));
+    try testing.expect(r.fake.hasCall("openTab session:1 " ++ owl_icon ++ " paid $ \u{00B7} starting C:\\w"));
 }
 
 // ---- Aeons in the Pleroma session (A2 Task 4) ----------------------------------
@@ -1482,7 +1487,7 @@ test "an Aeon's tab opens in the Pleroma session, found by its label" {
     try r.ts.horos();
     r.sink.drain();
     _ = try r.open("horos");
-    try testing.expect(r.fake.hasCall("openTab session:1 ✧ Horos · starting"));
+    try testing.expect(r.fake.hasCall("openTab session:1 " ++ star_icon ++ " Horos · starting"));
     try testing.expectEqual(@as(usize, 1), r.fake.callCount("newSession"));
     try testing.expect(!r.fake.hasCall("newSession Archon"));
     // A session found, not made, has no shell window of Pleroma's to close.

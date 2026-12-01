@@ -1,6 +1,11 @@
 const std = @import("std");
 const testing = std.testing;
 const model = @import("model.zig");
+
+// The role icons (Nerd Fonts 3.4.0): md-crown, md-owl, md-star_four_points.
+const crown_icon = "\u{F01A5}";
+const owl_icon = "\u{F03D2}";
+const star_icon = "\u{F0AE2}";
 const event = @import("event.zig");
 const identity = @import("identity.zig");
 const state_mod = @import("state.zig");
@@ -323,7 +328,7 @@ test "ask, answer and the Archon's states" {
     const asked = try f.ok(.{ .agent = "sabaoth" }, .{ .ask = .{ .text = "Clerk or Auth.js?", .choices = &.{ "Clerk", "Auth.js" } } });
     try testing.expectEqual(model.AgentState.asking, f.st.get("sabaoth").?.state);
     try testing.expectEqual(model.AskKind.question, asked.events[0].ev.ask_opened.kind);
-    try testing.expectEqualStrings("◆ Sabaoth · asking", asked.effects[0].set_title.title);
+    try testing.expectEqualStrings(crown_icon ++ " Sabaoth · asking", asked.effects[0].set_title.title);
     const ask_seq = asked.events[0].seq;
 
     try f.no(.{ .agent = "sabaoth" }, .{ .ask = .{ .text = "another?" } }, .conflict);
@@ -339,7 +344,7 @@ test "ask, answer and the Archon's states" {
     try testing.expectEqualStrings("Clerk", answered.effects[0].type_line.text);
     try testing.expectEqualStrings("sabaoth", answered.effects[0].type_line.agent);
     try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth").?.state);
-    try testing.expectEqualStrings("◆ Sabaoth · working", answered.effects[1].set_title.title);
+    try testing.expectEqualStrings(crown_icon ++ " Sabaoth · working", answered.effects[1].set_title.title);
     try f.no(.user, .{ .answer = .{ .ask = ask_seq, .text = "Clerk" } }, .bad_input);
     try f.no(.{ .agent = "sabaoth" }, .{ .ask = .{ .text = "too many?", .choices = &.{ "1", "2", "3", "4", "5", "6", "7" } } }, .bad_input);
     try f.no(.{ .agent = "sabaoth" }, .{ .ask = .{ .text = "bad choice?", .choices = &.{ "ok", "a\nb" } } }, .bad_input);
@@ -904,7 +909,7 @@ test "liveness from program status" {
     _ = try f.spawn("sabaoth", "tests", .claude);
     const w = try f.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = status(.working) } });
     try testing.expectEqual(model.AgentState.working, f.st.get("sabaoth/tests").?.state);
-    try testing.expectEqualStrings("◇ tests · working", w.effects[0].set_title.title);
+    try testing.expectEqualStrings(owl_icon ++ " tests · working", w.effects[0].set_title.title);
     _ = try f.ok(.system, .{ .program_status = .{ .agent = "sabaoth/tests", .status = status(.idle) } });
     try testing.expectEqual(model.AgentState.waiting, f.st.get("sabaoth/tests").?.state);
 
@@ -2269,7 +2274,7 @@ test "switch_billing closes the tab, and the gone relaunches the same conversati
     const launch = findEffect(g.effects, .launch).?.launch;
     try testing.expectEqual(model.LaunchMode.@"resume", launch.mode);
     try testing.expectEqualStrings("Pleroma: you were moved from the API key to the subscription (the API refused the key: Credit balance is too low). Your conversation is intact; carry on with your task. Your last turn failed on an API error, so redo its last step.", launch.prompt);
-    try testing.expectEqualStrings("◇ paid · starting", findEffect(g.effects, .set_title).?.set_title.title);
+    try testing.expectEqualStrings(owl_icon ++ " paid · starting", findEffect(g.effects, .set_title).?.set_title.title);
     const now = f.st.get(paid_id).?;
     try testing.expectEqualStrings(session, now.session_id.?);
     try testing.expectEqual(model.Billing.subscription, now.launched_billing);
@@ -2578,7 +2583,7 @@ test "an API Familiar's title carries $" {
     _ = try f.summon("Sabaoth");
     _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "paid", .agent = .claude, .billing = .api } });
     const o = try f.ok(.system, .{ .program_status = .{ .agent = paid_id, .status = status(.working) } });
-    try testing.expectEqualStrings("◇ paid $ · working", findEffect(o.effects, .set_title).?.set_title.title);
+    try testing.expectEqualStrings(owl_icon ++ " paid $ · working", findEffect(o.effects, .set_title).?.set_title.title);
 }
 
 test "an Aeon declares no state, and nobody is told when his process ends" {

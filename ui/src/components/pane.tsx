@@ -225,18 +225,18 @@ function headerSegs(v: ViewModel, link: Link, W: number): Seg[] {
   return [...head, ...counts, ...api, { t: " ".repeat(Math.max(2, gap)) }, ...pill];
 }
 
-const askName = (a: AskRow) => (a.aeon ? "✧ " : "") + clean(a.archonName);
+const askName = (a: AskRow) => (a.aeon ? mark.aeon + " " : "") + clean(a.archonName);
 
-/** The engine logo, then the name after its ✧. */
+/** The engine logo, then the name after its star (mark.aeon). */
 function aeonLabel(e: AeonRow): string {
-  return engineIcon(e.engine).glyph + " ✧ " + clean(e.name);
+  return engineIcon(e.engine).glyph + " " + mark.aeon + " " + clean(e.name);
 }
 
 function aeonSegs(e: AeonRow, nameW: number, stateW: number, stale: boolean): Seg[] {
   const logo = engineIcon(e.engine);
   return dimmed([
     { t: logo.glyph + " ", fg: logo.color },
-    { t: padTo("✧ " + clean(e.name), nameW - width(logo.glyph + " ")) + "  ", bold: true },
+    { t: padTo(mark.aeon + " " + clean(e.name), nameW - width(logo.glyph + " ")) + "  ", bold: true },
     ...stateSegs(e.state, e.tone, stateW, 2),
     { t: clean(e.tail), fg: ui.dim },
   ], stale);

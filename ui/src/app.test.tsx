@@ -14,6 +14,8 @@ import { askIcon, engineIcon, linkIcon } from "./components/icons";
 const C = engineIcon("claude").glyph, LIVE = `${linkIcon("live").glyph} live`;
 import type { StateView } from "./api/types";
 
+const STAR = String.fromCodePoint(0xF0AE2); // md-star_four_points: an Aeon
+
 type Setup = Awaited<ReturnType<typeof testRender>>;
 interface Rig { fake: FakeServer; store: Store; t: Setup; quits: number; now: { ms: number } }
 
@@ -552,9 +554,9 @@ test("a click selects an Aeon", async () => {
   const lines = f.split("\n");
   const top = lines.findIndex((l) => l.includes("AEONS"));
   const end = lines.findIndex((l) => l.includes("ARCHONS"));
-  const y = lines.findIndex((l, i) => i > top && i < end && l.includes("✧ Horos"));
+  const y = lines.findIndex((l, i) => i > top && i < end && l.includes(STAR + " Horos"));
   expect(y).toBeGreaterThan(top);
-  const x = Bun.stringWidth(lines[y]!.slice(0, lines[y]!.indexOf("✧ Horos"))) + 2;
+  const x = Bun.stringWidth(lines[y]!.slice(0, lines[y]!.indexOf(STAR + " Horos"))) + 2;
   await r.t.mockMouse.click(x, y);
   await frameWith(r, has("[enter] jump  " + tail));
   await done(r);
