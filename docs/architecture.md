@@ -65,7 +65,7 @@ Pleroma is a single-user, hub-and-spoke multi-agent orchestration platform built
 
 Pleroma supports two tiers of harnesses under one unified lifecycle:
 
-1. **Claude Code (`claude`):** Native lifecycle hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`), `--settings` / `--mcp-config`, `--append-system-prompt-file`, `--session-id` / `--resume`, and folder-trust preflight against `~/.claude.json`.
+1. **Claude Code (`claude`):** Native lifecycle hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`), `--settings` / `--mcp-config`, `--append-system-prompt-file`, `--session-id` / `--resume`, and folder-trust preflight against `~/.claude.json`. While [approvals](approvals.md) is on, each role's settings deny the gated `gh` commands and the `PreToolUse` hook reads every Bash command, blocking gated GitHub actions even with `pleroma serve` down.
 2. **Extensible Custom Harnesses (`copilot`, `codex`, `opencode`, or user-defined):** Declarative presets or one-liner templates stored in `<data>/config.json` (manageable via `pleroma harness` or `[h]` in `Pleroma · UI`). Pleroma automatically expands `{mcp_json}` / `{mcp_config}` / `{shared}` / `{prompt}` safely as exact `argv` elements, injects `PLEROMA_*` env vars via `pleroma exec`, and embeds role instructions into the brief for harnesses without native hooks.
 
 ---
@@ -73,8 +73,8 @@ Pleroma supports two tiers of harnesses under one unified lifecycle:
 ## 4. Control Plane Surface
 
 - **HTTP API (`pleroma/src/server/api.zig`):** Loopback-only (`127.0.0.1`), enforcing `Host` and rejecting cross-site browser `Origin` headers:
-  - `/v1/health`, `/v1/whoami`, `/v1/command`, `/v1/inbox`, `/v1/asks`, `/v1/codex`, `/v1/state`, `/v1/events` (SSE), `/v1/exited`, `/v1/hook`, `/v1/jump`, `/v1/kamea/:archon`, `/v1/harnesses` (`GET`/`POST`), `/v1/ui-ticket`, `/v1/ui-session`, `/v1/shutdown`, plus opt-in static `/ui/*` hosting when `ui.web_dir` / `PLEROMA_UI_DIR` is configured.
-- **MCP Server (`pleroma mcp`):** Stdio JSON-RPC MCP server exposing role-filtered tools (`pleroma_whoami`, `pleroma_send`, `pleroma_reply`, `pleroma_inbox`, `pleroma_state`, `pleroma_codex_add`, `pleroma_codex_show`, `pleroma_oracle`, plus Archon-only `pleroma_ask`, `pleroma_spawn`, `pleroma_pause`, `pleroma_resume`, `pleroma_verdict`, and Familiar-only `pleroma_done`, `pleroma_fail`).
+  - `/v1/health`, `/v1/whoami`, `/v1/command`, `/v1/inbox`, `/v1/asks`, `/v1/approvals`, `/v1/codex`, `/v1/state`, `/v1/events` (SSE), `/v1/exited`, `/v1/hook`, `/v1/jump`, `/v1/kamea/:archon`, `/v1/harnesses` (`GET`/`POST`), `/v1/billing` (plus `/v1/billing/reload` and `/v1/billing/report`), `/v1/ui-ticket`, `/v1/ui-session`, `/v1/shutdown`, plus opt-in static `/ui/*` hosting when `ui.web_dir` / `PLEROMA_UI_DIR` is configured.
+- **MCP Server (`pleroma mcp`):** Stdio JSON-RPC MCP server exposing role-filtered tools (`pleroma_whoami`, `pleroma_send`, `pleroma_reply`, `pleroma_inbox`, `pleroma_state`, `pleroma_codex_add`, `pleroma_codex_show`, `pleroma_oracle`, plus Archon-only `pleroma_ask`, `pleroma_spawn`, `pleroma_pause`, `pleroma_resume`, `pleroma_verdict`, and Familiar-only `pleroma_done`, `pleroma_fail`; while [approvals](approvals.md) is on with requests, Archons also get `pleroma_merge`, `pleroma_comment`, `pleroma_review`, `pleroma_push`, `pleroma_tag`, `pleroma_release`, `pleroma_api`, `pleroma_gh`, `pleroma_requests`, and `pleroma_withdraw`).
 - **Rex Integration (`pleroma/src/rex/`):** Drives Rex via its CLI (`window new`, `window rename`, `window focus`, `block call`, `events --json --all`, OSC 7501 tab badges/sounds) with automatic reconciliation on server restart.
 - **Pluggable UIs (`docs/ui-protocol.md`):** Pleroma Core (`pleroma`) has zero compile-time or runtime coupling to any specific frontend. The bundled OpenTUI dashboard (`ui/`) is an optional reference client; users can plug in headless Ladybird inside Mac Rex (`pleroma ui set "ladybird-rex {ui_url}" --web-dir ...`), any native/web/TUI client, or run headless (`pleroma ui set none` / `--no-ui`).
 
@@ -85,13 +85,13 @@ Pleroma supports two tiers of harnesses under one unified lifecycle:
 ```
 pleroma/
 ├── pleroma/              # Zig control plane (server, core, rex, agents, kamea, client, proc)
-│   ├── build.zig         # Builds pleroma, test suite, and check-macos cross-compile check
+│   ├── build.zig         # Builds pleroma, the test suite, the check-macos cross-compile check, and the live-* scripts
 │   └── src/
 ├── ui/                   # Bun + React OpenTUI dashboard (pleroma-ui)
 │   ├── scripts/build.ts  # Cross-platform binary build
 │   ├── src/
 │   └── dev/              # Fake server & demo harness (bun run demo)
-├── scripts/              # One-command install.sh (macOS) & install.ps1 (Windows)
+├── scripts/              # One-command install.sh (macOS) & install.ps1 (Windows); approvals-live-check.sh
 ├── docs/                 # Architecture, configuration, harnesses, optional modules, press kit
 └── .github/workflows/    # macOS + Windows CI matrix
 ```

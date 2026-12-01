@@ -29,6 +29,7 @@ Pleroma pairs a standalone Zig control plane (`pleroma`) with an optional OpenTU
 - **[Rex terminal](https://superlogical.com/)** (macOS or Windows) with **Remote control** enabled in settings for tab jumping.
 - **At least one agent CLI** — Claude Code (`claude`) works out of the box; Copilot CLI, Codex CLI, OpenCode, or custom CLIs can be added in one command.
 - **Build tools** — [Zig 0.17.1](https://ziglang.org/download/) for `pleroma`, plus [Bun 1.4+](https://bun.sh/) if you want the bundled OpenTUI dashboard.
+- **[GitHub CLI](https://cli.github.com/) (`gh`), logged in** — only for the optional Approvals module.
 
 ## Install
 
@@ -84,7 +85,7 @@ pleroma doctor
    pleroma summon --goal "Audit error handling and add missing tests" --cwd /path/to/repo
    ```
    Pass `--agent <harness>` to use a configured harness other than your default.
-5. **Monitor and respond** in `Pleroma · UI` (press `?` for shortcuts: `j` jump to tab, `a` answer ask, `s` summon, `h` harnesses, `r` retire) or via `pleroma status` / `pleroma asks`.
+5. **Monitor and respond** in `Pleroma · UI` (press `?` for shortcuts: `j` jump to tab, `a` answer an ask or approve an approval, `d` deny an approval, `s` summon, `h` harnesses, `r` retire) or via `pleroma status` / `pleroma asks`.
 6. **Stop background services** when finished (leaves active Archon sessions open):
    ```bash
    pleroma down
@@ -111,7 +112,7 @@ Each optional subsystem is self-contained and documented separately:
 | Module | Summary | Docs |
 |---|---|---|
 | **Custom & Headless UIs** | Swap out OpenTUI for a custom TUI, native app, static web UI (including headless Ladybird in Mac Rex), or headless mode (`--no-ui`) over the localhost HTTP+SSE API. | [docs/ui-protocol.md](docs/ui-protocol.md) |
-| **GitHub Approvals** | Opt-in gate (`pleroma approvals on`) that intercepts merges, protected-branch pushes, releases, comments, and write API calls until you approve them. | [docs/approvals.md](docs/approvals.md) |
+| **GitHub Approvals** | Opt-in gate (`pleroma approvals on`) that holds merges, pushes to protected branches, force-pushes, tags and releases, comments and reviews, other GitHub write calls, and five risky `gh` commands until you approve them. Pleroma then runs exactly what you approved, or, in gate-only mode, leaves it to you. | [docs/approvals.md](docs/approvals.md) |
 | **API Billing** | Opt-in module (`pleroma api-billing on`) to run Claude Familiars headless on an Anthropic API key under a monthly USD budget with automatic fallback to subscription. | [docs/billing.md](docs/billing.md) |
 | **Quantum Kamea** | Per-Archon Agrippa planetary magic square, Engineering Oblique Strategies oracle (`pleroma_oracle`), SVG/ASCII completion seals, and optional ANU QRNG entropy. | [docs/quantum-kamea.md](docs/quantum-kamea.md) |
 
@@ -130,7 +131,7 @@ See [docs/configuration.md](docs/configuration.md) for environment variables, pe
 
 ## Troubleshooting
 
-- **Run `pleroma doctor` first** — checks binaries, Rex Remote Control status, folder trust, harnesses, and running services.
+- **Run `pleroma doctor` first** — checks binaries, Rex Remote Control status, folder trust, harnesses, running services, and, while approvals is on, its rules and `gh`.
 - **Logs** live in `<data>`: `serve.err`, `pleroma.log`, and (on Windows) `keys.log`.
 - **macOS `pleroma` not found:** ensure `~/.local/bin` is on your `PATH` (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`).
 - **macOS toggle shortcut:** `pleroma keys` is Windows-only; on macOS use the `Pleroma · UI` tab, run `pleroma ui toggle`, or bind a key in Rex's `init.lua` ([docs/configuration.md](docs/configuration.md#mac-rex-setup-and-toggle-keybinding)).

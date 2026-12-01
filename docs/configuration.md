@@ -19,6 +19,8 @@ Secrets (agent tokens, Anthropic API keys, and optional ANU QRNG API keys) are n
 | **Rex CLI** | `PATH` (`rex`) → `/Applications/Rex.app/Contents/MacOS/rex` | `%LOCALAPPDATA%\Superlogical\Rex\rex.com` |
 | **Rex `config.ini`** | `~/Library/Application Support/Superlogical/Rex/config.ini` → `~/.config/rex/config.ini` | `%LOCALAPPDATA%\Superlogical\Rex\config.ini` |
 | **Claude Code CLI** | `PATH` (`claude`) → `~/.local/bin/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude` | `PATH` (`claude.exe`) → `%USERPROFILE%\.local\bin\claude.exe` |
+| **Git** (reviews, approvals) | `PATH` (`git`) → `/opt/homebrew/bin/git`, `/usr/local/bin/git`, `/usr/bin/git` | `PATH` (`git.exe`) → `%ProgramFiles%\Git\cmd\git.exe` |
+| **GitHub CLI** (approvals) | `PATH` (`gh`) → `/opt/homebrew/bin/gh`, `/usr/local/bin/gh`, `/usr/bin/gh` | `PATH` (`gh.exe`) → `%ProgramFiles%\GitHub CLI\gh.exe` |
 
 ## Environment Variables
 
@@ -27,6 +29,8 @@ Secrets (agent tokens, Anthropic API keys, and optional ANU QRNG API keys) are n
 | `PLEROMA_DATA` | Override the Pleroma data directory | OS default above |
 | `PLEROMA_REX` | Path to the `rex` binary | Auto-discovered |
 | `PLEROMA_CLAUDE` | Path to the `claude` binary | Auto-discovered |
+| `PLEROMA_GIT` | Path to `git` (used by reviews and [approvals](approvals.md)) | Auto-discovered |
+| `PLEROMA_GH` | Path to `gh` (used by [approvals](approvals.md)) | Auto-discovered |
 | `PLEROMA_EXE` | Path to `pleroma` (used in generated hooks/MCP configs) | Current executable |
 | `PLEROMA_UI_EXE` | Path to bundled `pleroma-ui` executable | Beside `pleroma` |
 | `PLEROMA_UI_CMD` | Override UI launch command (e.g. `"ladybird-rex {ui_url}"`) | `<data>/config.json` `"ui"` |

@@ -87,3 +87,5 @@ Placeholders expand as exact `argv` elements with no shell evaluation (safe with
 1. Every tab launches through `pleroma exec`, which injects `PLEROMA_AGENT`, `PLEROMA_TOKEN`, `PLEROMA_ROLE`, and `PLEROMA_DATA`.
 2. Harnesses that consume `{mcp_json}` or `{mcp_config}` receive all Pleroma MCP tools (`pleroma_inbox`, `pleroma_send`, `pleroma_codex_add`, `pleroma_ask`, `pleroma_spawn`, `pleroma_done`, etc.).
 3. Harnesses without native hooks receive the Archon or Familiar role guide inline in their brief and can call the `pleroma` CLI directly.
+
+> **Approvals:** Pleroma gives custom harnesses no Claude Code settings or hooks, so [approvals](approvals.md) can't gate them. While approvals is on, Pleroma refuses to summon, spawn, wake or resume an agent on a custom harness unless `approvals.allow_ungated_harnesses` is `true` in `config.json`.

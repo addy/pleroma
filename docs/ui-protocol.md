@@ -104,18 +104,32 @@ All endpoints listen strictly on `127.0.0.1:<port>` and return JSON (`{ "ok": tr
 | Method & Path | Auth | Purpose |
 |---|---|---|
 | `GET /v1/health` | none | `{ ok, version, pid }` |
-| `GET /v1/state` | user | Full bounded snapshot: `{ ok, seq, archons[], asks[] }` (each Archon/Familiar includes `id`, `name`, `kind`, `harness`, `glyph`, `state`, `state_since_ms`, `unread`, `rex_session`, `rex_window`, `codex[]`) |
+| `GET /v1/state` | user | Full bounded snapshot: `{ ok, seq, archons[], aeons[], asks[], requests[], api }` (`requests`, the open approval requests, and `api`, the API billing month, are left out when there are none or billing is off) (each Archon/Familiar includes `id`, `name`, `kind`, `harness`, `glyph`, `state`, `state_since_ms`, `unread`, `rex_session`, `rex_window`, `codex[]`) |
 | `GET /v1/events?since=<seq>` | user | SSE stream emitting `event: changed` + `data: {"seq":N}` on every state change, plus `: keepalive` comments every 10s |
-| `GET /v1/asks` | user | Open Ask Queue items (`seq`, `ts`, `archon`, `archon_name`, `agent`, `agent_name`, `kind`, `text`, `choices`) |
+| `GET /v1/asks` | user | Open Ask Queue items (`seq`, `ts`, `archon`, `archon_name`, `agent`, `agent_name`, `kind`, `text`, `choices`); `kind` is `question`, `prompt`, `alert` or `approval`, and an approval ask carries its `request` number |
+| `GET /v1/approvals` | user | [Approval](approvals.md) requests: every open one and the newest 50 closed, oldest first (`seq`, `archon`, `archon_name`, `kind`, `repo`, `summary`, `display`, `status`, `head`, `conditions`, `ask`, `detail`, `login`, `note`, `number`) |
 | `GET /v1/codex?archon=<id>&last=20` | user | Rendered Markdown tail of an Archon's Codex |
 | `GET /v1/kamea/<archon_id>` | user | Quantum Kamea Contract K JSON (square, transform, genesis sigil, latest cast, replay strokes, row/col harmony balance) |
 | `GET /v1/harnesses` | user | Built-in (`claude`), preset (`copilot`, `codex`, `opencode`), and custom harnesses with `enabled` & `available` status |
+| `GET /v1/billing` | user | [API billing](billing.md) status: `enabled`, `source`, `key` (whether a key is set), `month`, `month_name`, `spent_usd`, `budget_usd` |
+| `POST /v1/billing/reload` | user | Re-reads `config.json` (which may switch API Familiars), then returns the billing status |
 | `POST /v1/harnesses` | user | `{ action: "add"|"remove"|"default", name, cmd?, model_flag?, glyph?, description? }` |
-| `POST /v1/command` | user | `{ command: { summon | answer | dismiss | pause | resume | sleep | wake | retire | ... } }` |
+| `POST /v1/command` | user | `{ command: { summon | answer | dismiss | pause | resume | sleep | wake | retire | approval_decide | approval_withdraw | ... } }` (see [Approval commands](#approval-commands)) |
 | `POST /v1/jump` | user | `{ ask: <seq> }` or `{ agent: "<id>" }` — asks Rex to focus the agent's session & tab |
 | `POST /v1/ui-ticket` | user | Mints a 30s single-use browser bootstrap ticket `{ ok, ticket, url }` (requires `web_dir`) |
 | `POST /v1/ui-session` | user | Exchanges `Authorization: Bearer` for an `HttpOnly; SameSite=Strict` session cookie (requires `web_dir`) |
 | `POST /v1/shutdown` | user | Cleanly stops `pleroma serve` |
+
+### Approval commands
+
+A UI approves or denies an approval ask with `approval_decide`, naming the ask (or the request, as `request`):
+
+```json
+{ "command": { "approval_decide": { "ask": 41, "approve": true, "conditions": ["ci", "reviewed"], "note": "after the release" } } }
+{ "command": { "approval_decide": { "ask": 41, "approve": false, "reason": "wrong branch" } } }
+```
+
+`conditions` (`ci`, `reviewed`, `mergeable`; an empty list for none) applies to merges and replaces the repo rule's; leave it out to keep them. `note` and `reason` are optional. `{ "command": { "approval_withdraw": { "request": 7 } } }` withdraws an approved merge that is still waiting or queued. Before the user approves, show them the request's `display` (from `requests` in `/v1/state`, or `GET /v1/approvals`): it is exactly what will run, while the ask's `text` may only describe it. Both can hold any characters an agent wrote, so render it as text, never as HTML or terminal escapes.
 
 ---
 
