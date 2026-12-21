@@ -302,6 +302,92 @@ pub fn claudeMcp(arena: Allocator, exe: []const u8) ![]const u8 {
     return j.done();
 }
 
+/// Converts a Windows drive path (`C:\a\b`) to Cosmopolitan Libc's POSIX form (`/C/a/b`)
+/// so Proteus (an APE binary using `posix_spawnp`) spawns `pleroma mcp` cleanly on Windows.
+/// Non-drive paths (POSIX `/usr/bin/pleroma` or bare names) are returned unchanged.
+pub fn proteusExePath(arena: Allocator, exe: []const u8) ![]const u8 {
+    if (exe.len >= 3 and std.ascii.isAlphabetic(exe[0]) and exe[1] == ':' and (exe[2] == '\\' or exe[2] == '/')) {
+        var out = try arena.alloc(u8, exe.len);
+        out[0] = '/';
+        out[1] = std.ascii.toUpper(exe[0]);
+        for (exe[2..], 2..) |c, i| {
+            out[i] = if (c == '\\') '/' else c;
+        }
+        return out;
+    }
+    return exe;
+}
+
+/// {"mcpServers":{"pleroma":{"command":exe,"args":["mcp"],"expose":"direct"}}}
+/// Proteus defaults MCP servers to "codemode" (hidden behind code_exec); "direct" surfaces
+/// pleroma_* tools directly to the model with zero extra round-trips.
+pub fn proteusMcp(arena: Allocator, exe: []const u8) ![]const u8 {
+    const cmd = try proteusExePath(arena, exe);
+    var j: Json = undefined;
+    Json.init(arena, &j);
+    const s = &j.s;
+    try s.beginObject();
+    try s.objectField("mcpServers");
+    try s.beginObject();
+    try s.objectField(server_name);
+    try s.beginObject();
+    try field(s, "command", cmd);
+    try s.objectField("args");
+    try s.beginArray();
+    try s.write("mcp");
+    try s.endArray();
+    try field(s, "expose", "direct");
+    try s.endObject();
+    try s.endObject();
+    try s.endObject();
+    return j.done();
+}
+
+/// Session settings for an Archon or Familiar running on `agy --settings <file>`.
+/// Auto-allows all `pleroma` MCP tools so the user never has to approve them one by one.
+pub fn agyAgentSettings(arena: Allocator) ![]const u8 {
+    var j: Json = undefined;
+    Json.init(arena, &j);
+    const s = &j.s;
+    try s.beginObject();
+    try s.objectField("permissions");
+    try s.beginObject();
+    try s.objectField("allow");
+    try s.beginArray();
+    try s.write("mcp(" ++ server_name ++ "/*)");
+    try s.endArray();
+    try s.endObject();
+    try s.endObject();
+    return j.done();
+}
+
+/// Read-only session settings for an Aeon (Horos) running on `agy --sandbox --settings <file>`.
+/// Auto-allows `pleroma` MCP tools while denying writes, shell commands, unsandboxed execution,
+/// and network fetches (reads inside his home and `--add-dir` folders stay allowed; spike A10-D).
+pub fn agyAeonSettings(arena: Allocator) ![]const u8 {
+    var j: Json = undefined;
+    Json.init(arena, &j);
+    const s = &j.s;
+    try s.beginObject();
+    try s.objectField("allowNonWorkspaceAccess");
+    try s.write(false);
+    try s.objectField("permissions");
+    try s.beginObject();
+    try s.objectField("allow");
+    try s.beginArray();
+    try s.write("mcp(" ++ server_name ++ "/*)");
+    try s.endArray();
+    try s.objectField("deny");
+    try s.beginArray();
+    for ([_][]const u8{ "write_file(*)", "command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)" }) |rule| {
+        try s.write(rule);
+    }
+    try s.endArray();
+    try s.endObject();
+    try s.endObject();
+    return j.done();
+}
+
 /// Inline JSON for custom harnesses such as Copilot CLI (`--additional-mcp-config`):
 /// `{"mcpServers":{"pleroma":{"type":"local","command":"...","args":["mcp"],"tools":["*"]}}}`
 pub fn mcpInlineJson(arena: Allocator, exe: []const u8) ![]const u8 {

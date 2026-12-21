@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const abraxas = @import("../abraxas.zig");
 const paths = @import("../paths.zig");
 const store = @import("../server/store.zig");
 
@@ -11,6 +12,8 @@ const Allocator = std.mem.Allocator;
 pub const Identity = union(enum) {
     /// The admin token.
     user: []const u8,
+    /// The dedicated Abraxas token.
+    abraxas: []const u8,
     agent: struct { id: []const u8, token: []const u8 },
 };
 
@@ -52,6 +55,8 @@ pub fn commandBody(arena: Allocator, cmd: core.Command) ![]const u8 {
 pub const Client = struct {
     port: u16,
     identity: Identity,
+    /// Optional remote base URL (e.g. "http://100.64.0.2:7777"); null uses http://127.0.0.1:<port>.
+    base_url: ?[]const u8 = null,
     /// Bounds a whole request: connect, send and the reply.
     timeout_ms: u32 = 2000,
     /// When set, receives every reply, so a caller of ops can see the reply as it
@@ -77,6 +82,27 @@ pub const Client = struct {
         };
     }
 
+    /// Connects as Abraxas using `PLEROMA_ABRAXAS_TOKEN` or `<data>/abraxas.token`,
+    /// and `PLEROMA_URL` or `<data>/server.json` for the server address.
+    pub fn fromAbraxas(arena: Allocator, io: std.Io, env: *const std.process.Environ.Map, data_override: ?[]const u8) !Client {
+        const root = if (data_override) |d| d else try paths.dataDir(arena, env);
+        const token: []const u8 = if (nonEmpty(env, "PLEROMA_ABRAXAS_TOKEN")) |t|
+            t
+        else blk: {
+            const loaded = abraxas.loadToken(io, root) orelse return error.MissingToken;
+            break :blk try arena.dupe(u8, &loaded);
+        };
+        if (nonEmpty(env, "PLEROMA_URL")) |raw_url| {
+            const trimmed = std.mem.trimEnd(u8, raw_url, "/");
+            return .{ .port = 0, .base_url = trimmed, .identity = .{ .abraxas = token } };
+        }
+        const info = store.readServerInfo(arena, io, root) catch |err| switch (err) {
+            error.FileNotFound => return error.ServerNotRunning,
+            else => |e| return e,
+        };
+        return .{ .port = info.port, .identity = .{ .abraxas = token } };
+    }
+
     /// error.ServerUnreachable or error.Timeout; any HTTP status is a Reply.
     pub fn get(self: *const Client, arena: Allocator, path: []const u8) !Reply {
         return self.send(arena, .GET, path, null);
@@ -93,10 +119,14 @@ pub const Client = struct {
 
     fn send(self: *const Client, arena: Allocator, method: std.http.Method, path: []const u8, body: ?[]const u8) !Reply {
         const io = @import("../rt.zig").io();
-        const url = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}{s}", .{ self.port, path });
+        const url = if (self.base_url) |base|
+            try std.fmt.allocPrint(arena, "{s}{s}", .{ base, path })
+        else
+            try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}{s}", .{ self.port, path });
         var headers: std.ArrayList(std.http.Header) = .empty;
         const token = switch (self.identity) {
             .user => |t| t,
+            .abraxas => |t| t,
             .agent => |a| a.token,
         };
         try headers.append(arena, .{ .name = "Authorization", .value = try std.fmt.allocPrint(arena, "Bearer {s}", .{token}) });

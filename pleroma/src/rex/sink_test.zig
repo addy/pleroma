@@ -206,6 +206,23 @@ test "set_title renames bound tabs only" {
     try testing.expectEqual(@as(usize, 1), r.fake.callCount("rename"));
 }
 
+test "set_title preserves custom harness glyph" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.ts.world();
+    r.sink.drain();
+    try r.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{ .slug = "custom-agy", .agent = .custom, .harness = "agy" } });
+    const tab = try r.open("sabaoth/custom-agy");
+    try r.ok(.system, .{ .program_status = .{ .agent = "sabaoth/custom-agy", .status = .{ .state = .working } } });
+    try r.ok(.system, .{ .program_status = .{ .agent = "sabaoth/custom-agy", .status = .{ .state = .idle } } });
+    const want = try std.fmt.allocPrint(r.a(), "rename session:1 {s} {s}", .{
+        tab.window,
+        try model.titleWithGlyph(r.a(), .familiar, "custom-agy", .custom, "✦", .waiting),
+    });
+    try testing.expect(r.fake.hasCall(want));
+}
+
 test "close_tab waits for idle or the deadline" {
     var r: Rig = undefined;
     try r.init();

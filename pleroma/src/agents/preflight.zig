@@ -76,6 +76,9 @@ const bad_gh_msg = "action: pleroma_gh runs gh workflow run, run cancel, run rer
 /// The commits a push's dialog names one by one.
 const max_listed = 20;
 
+/// Resolved Aeon harness engine from config.json / PLEROMA_DEFAULT_AEON.
+pub const AeonEngine = struct { kind: model.AgentKind, harness: ?[]const u8 = null };
+
 /// What ensureAeonHome found: the home's real path, trusted or not, or why it can't be made. Each
 /// caller words `untrusted` for its own reader.
 pub const HomeCheck = union(enum) { ok: []const u8, untrusted: []const u8, failed: []const u8 };
@@ -140,6 +143,13 @@ pub const Preflight = struct {
                 if (try self.gateHarness(arena, t)) |refusal| return refusal;
                 if (w.fresh) return null;
                 if (!self.hasTranscript(arena, t)) cmd.wake.fresh = true;
+                return null;
+            },
+            .send => |s| {
+                if (caller == .abraxas and s.wake) {
+                    const t = (try target(arena, hub, caller, .{ .archon = s.to })) orelse return null;
+                    if (try self.gateHarness(arena, t)) |refusal| return refusal;
+                }
                 return null;
             },
             .verdict => return self.verdict(arena, hub, caller, cmd),
@@ -423,12 +433,19 @@ pub const Preflight = struct {
         return null;
     }
 
-    /// pleroma wake <aeon>: while he doesn't exist, makes his home (a plain folder, never a git repo)
-    /// and checks Claude trusts it, then hands core the real path as the cwd. A caller other than the
-    /// user, or a name that isn't an Aeon, is left to core to refuse.
+    /// pleroma wake <aeon>: resolves the configured Aeon harness (`default_aeon`), validates it
+    /// if custom, and while he doesn't exist makes his home (a plain folder, never a git repo;
+    /// checking Claude trust only when running on Claude) then hands core the real path as cwd.
+    /// A caller other than the user, or a name that isn't an Aeon, is left to core to refuse.
     fn wakeAeon(self: *Preflight, arena: Allocator, hub: *Hub, caller: routing.Caller, cmd: *core.Command) !?Refusal {
-        if (caller != .user) return null;
+        if (caller != .user and caller != .abraxas) return null;
         const kind = model.aeonByName(cmd.wake_aeon.aeon) orelse return null;
+        const engine = self.resolvedAeonEngine(arena);
+        if (engine.kind == .custom) {
+            if (try self.checkCustomHarness(arena, engine.harness)) |r| return r;
+        }
+        cmd.wake_aeon.agent = engine.kind;
+        cmd.wake_aeon.harness = engine.harness;
         const Q = struct { id: []const u8 };
         const present = try hub.query(bool, arena, Q{ .id = kind.id }, struct {
             fn run(q: Q, _: Allocator, st: *const state_mod.State) anyerror!bool {
@@ -439,7 +456,7 @@ pub const Preflight = struct {
             cmd.wake_aeon.cwd = null;
             return null;
         }
-        switch (try self.ensureAeonHome(arena, kind.id)) {
+        switch (try self.ensureAeonHomeFor(arena, kind.id, engine.kind == .claude)) {
             .ok => |real| cmd.wake_aeon.cwd = real,
             .untrusted => |real| return .{ .code = .bad_state, .message = try std.fmt.allocPrint(arena, aeon_trust_msg, .{ real, kind.id }) },
             .failed => |text| return .{ .code = .bad_state, .message = text },
@@ -447,14 +464,27 @@ pub const Preflight = struct {
         return null;
     }
 
+    /// Resolves the configured Aeon harness engine (`PLEROMA_DEFAULT_AEON` > `config.default_aeon` > `"claude"`).
+    pub fn resolvedAeonEngine(self: *const Preflight, arena: Allocator) AeonEngine {
+        const cfg = config.loadBestEffort(arena, rt.io(), self.data);
+        const name = config.resolveDefaultAeon(self.envMap(), cfg);
+        if (std.mem.eql(u8, name, "claude")) return .{ .kind = .claude, .harness = null };
+        return .{ .kind = .custom, .harness = name };
+    }
+
     /// An Aeon's home, <aeon_homes>\<id>: made as a plain folder if it isn't there (never a git repo),
     /// then its real path, then whether Claude trusts it. The packer calls it before every review, so a
     /// deleted home is made again.
     pub fn ensureAeonHome(self: *Preflight, arena: Allocator, id: []const u8) !HomeCheck {
+        return self.ensureAeonHomeFor(arena, id, true);
+    }
+
+    /// Like `ensureAeonHome`, optionally skipping the Claude trust check when the Aeon uses a custom harness.
+    pub fn ensureAeonHomeFor(self: *Preflight, arena: Allocator, id: []const u8, require_claude_trust: bool) !HomeCheck {
         const home = try std.fs.path.join(arena, &.{ self.homes.aeon_homes, id });
         Dir.cwd().createDirPath(rt.io(), home) catch |err| return .{ .failed = try std.fmt.allocPrint(arena, "Can't make {s}: {t}.", .{ home, err }) };
         const real = (try folder(arena, home)) orelse return .{ .failed = try std.fmt.allocPrint(arena, "{s} isn't a folder.", .{home}) };
-        if (!self.claudeTrusts(arena, real)) return .{ .untrusted = real };
+        if (require_claude_trust and !self.claudeTrusts(arena, real)) return .{ .untrusted = real };
         return .{ .ok = real };
     }
 
@@ -535,7 +565,7 @@ pub const Preflight = struct {
         return config.resolveArchonSkill(self.envMap(), cfg);
     }
 
-    fn checkCustomHarness(self: *const Preflight, arena: Allocator, harness_opt: ?[]const u8) !?Refusal {
+    pub fn checkCustomHarness(self: *const Preflight, arena: Allocator, harness_opt: ?[]const u8) !?Refusal {
         const hname = harness_opt orelse return bad(.bad_input, "harness is required when agent is custom.");
         if (try self.ungated(arena, hname)) |refusal| return refusal;
         const cfg = config.loadBestEffort(arena, rt.io(), self.data);

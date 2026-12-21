@@ -14,6 +14,7 @@ const ui_keys = @import("ui/keys.zig");
 const up = @import("client/up.zig");
 const doctor = @import("client/doctor.zig");
 const harness = @import("client/harness.zig");
+const abraxas_cli = @import("client/abraxas_cli.zig");
 const install = @import("client/install.zig");
 const billing_cli = @import("billing/cli.zig");
 const spike_mcp = @import("spike/mcp.zig");
@@ -43,7 +44,7 @@ const usage =
     \\  version                                        print the version
     \\  serve [--port N] [--data D]                    run the Pleroma server on 127.0.0.1
     \\  hook claude <event>                            relay an agent hook to the server (reads stdin)
-    \\  mcp                                            MCP stdio server for an agent (tools follow PLEROMA_ROLE)
+    \\  mcp [--abraxas] [--data D]                     MCP stdio server (agent role via PLEROMA_ROLE, or external Abraxas)
     \\  exec [--env K=V]... -- <argv...>               run a child with extra environment
     \\  exec [--env K=V]... <agent-id> -- <argv...>    run an agent from its launch file
     \\  spike-mcp [--log <file>] [--channel]           MCP stdio server with probe tools
@@ -60,6 +61,7 @@ const usage =
 ++ keys_usage_line ++ up_usage_line ++ down_usage_line ++
     "  doctor [--cwd D] [--data D] [--json]           check Rex, agents, trust, serve and keys (exit 1 on a fail)\n" ++
     "  harness list|add|remove|default ...            configure agent harnesses (copilot, codex, opencode, or custom CLI)\n" ++
+    "  abraxas enable|disable|rotate|token|status|send|reply|inbox ...  manage & use external Abraxas orchestration\n" ++
     "  install [--to DIR]                             copy " ++ platform.pleroma_exe_name ++ " and " ++ platform.ui_exe_name ++ " to DIR (default " ++ default_install_dir ++ ")\n" ++
     "  api-key                                        print the API key from the data folder (Claude Code's apiKeyHelper)\n" ++
     "  headless -- <claude argv...>                   run an API Familiar's claude -p with a readable log (Pleroma launches it)\n" ++
@@ -110,6 +112,7 @@ fn dispatch(gpa: std.mem.Allocator, cmd: []const u8, args: []const []const u8) !
     if (std.mem.eql(u8, cmd, "down")) return up.cliDown(gpa, args);
     if (std.mem.eql(u8, cmd, "doctor")) return doctor.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "harness")) return harness.cli(gpa, args);
+    if (std.mem.eql(u8, cmd, "abraxas")) return abraxas_cli.cli(gpa, args);
     if (std.mem.eql(u8, cmd, "install")) return install.cli(gpa, args);
     if (billing_cli.handles(cmd)) return billing_cli.run(gpa, cmd, args);
     for (cli.names) |name| if (std.mem.eql(u8, cmd, name)) return cli.run(gpa, cmd, args);

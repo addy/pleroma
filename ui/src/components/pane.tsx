@@ -31,6 +31,8 @@ export interface HarnessesOverlay {
   busy: boolean;
   error: string | null;
   defaultAgent: string;
+  defaultFamiliar?: string;
+  defaultAeon?: string;
   harnesses: HarnessInfo[];
   selected: number;
 }
@@ -221,8 +223,10 @@ function headerSegs(v: ViewModel, link: Link, W: number): Seg[] {
   // The API tally comes after the counts' segment, as plain text, and only when it fits whole with the counts uncut.
   const tally: Seg | null = v.api !== null ? { t: "  " + clean(v.api), fg: v.apiOver ? toneColor.alarm : ui.dim } : null;
   const api: Seg[] = tally && sum === full && segsWidth(counts) + width(tally.t) <= room ? [tally] : [];
-  const gap = W - segsWidth(head) - segsWidth(counts) - segsWidth(api) - segsWidth(pill);
-  return [...head, ...counts, ...api, { t: " ".repeat(Math.max(2, gap)) }, ...pill];
+  const abxSeg: Seg | null = v.abraxas ? { t: "  " + clean(v.abraxas), fg: kameaPalette.gold } : null;
+  const abx: Seg[] = abxSeg && sum === full && segsWidth(counts) + segsWidth(api) + width(abxSeg.t) <= room ? [abxSeg] : [];
+  const gap = W - segsWidth(head) - segsWidth(counts) - segsWidth(api) - segsWidth(abx) - segsWidth(pill);
+  return [...head, ...counts, ...api, ...abx, { t: " ".repeat(Math.max(2, gap)) }, ...pill];
 }
 
 const askName = (a: AskRow) => (a.aeon ? mark.aeon + " " : "") + clean(a.archonName);
@@ -606,12 +610,23 @@ function overlayContent(
       const availText = h.available ? "● ready" : "○ not found";
       const availFg = h.available ? toneColor.working : ui.dim;
       const isDefault = h.name === o.defaultAgent;
+      const isFamDefault = o.defaultFamiliar !== undefined && h.name === o.defaultFamiliar;
+      const isAeonDefault = o.defaultAeon !== undefined && h.name === o.defaultAeon;
+      const roles: string[] = [];
+      if (isDefault) roles.push("archon");
+      if (isFamDefault) roles.push("familiar");
+      if (isAeonDefault) roles.push("aeon");
+      const defaultBadge = roles.length === 0
+        ? ""
+        : (roles.length === 3 || (roles.length === 1 && isDefault && o.defaultFamiliar === undefined && o.defaultAeon === undefined))
+          ? "  (default)"
+          : "  (" + roles.join(", ") + ")";
       const segs: Seg[] = [
         { t: isSel ? "▶ " : "  ", fg: ui.accent },
         { t: padTo(labelOf(h), nameW) + "  ", bold: isSel || h.enabled },
         { t: padTo(statusText, 10) + "  ", fg: statusFg },
         { t: padTo(availText, 11), fg: availFg },
-        ...(isDefault ? [{ t: "  (default)", fg: kameaPalette.gold, bold: true }] : []),
+        ...(defaultBadge ? [{ t: defaultBadge, fg: kameaPalette.gold, bold: true }] : []),
       ];
       lines.push({ segs, inverse: isSel, onDown: onHarnessClick ? () => onHarnessClick(idx) : undefined });
     });
@@ -621,7 +636,7 @@ function overlayContent(
     if (o.busy) lines.push(plain([{ t: "updating…", fg: toneColor.waiting }]));
     else if (o.error) lines.push(plain([{ t: clean(o.error), fg: noteColor.error }]));
     else if (cur?.description) lines.push(plain([{ t: "  " + clean(cur.description), fg: ui.dim }]));
-    lines.push(plain([{ t: "Enter add/remove · d default · x remove · a custom · Esc close", fg: ui.dim }]));
+    lines.push(plain([{ t: "Enter add/remove · d archon · f familiar · v aeon · x remove · a custom · Esc close", fg: ui.dim }]));
     return { title: "HARNESSES", lines };
   }
   const d = o.dialog;

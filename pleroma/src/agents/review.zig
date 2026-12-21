@@ -64,9 +64,11 @@ pub const Input = struct {
     verify: []const u8,
     /// codex.renderAgent of the Familiar, for round 2 and later.
     history: ?[]const u8 = null,
-    /// The author is .claude, as Horos is.
+    /// The author ran on the same harness/engine as Horos.
     same_model: bool = false,
-    /// Horos may read the author's folder (cwd): the switch is on and Claude trusts it.
+    /// Configured custom harness name for Horos when not Claude (null for Claude).
+    aeon_harness: ?[]const u8 = null,
+    /// Horos may read the author's folder (cwd): the switch is on and (for Claude) Claude trusts it.
     author_dir: bool = false,
 };
 
@@ -149,7 +151,13 @@ fn writeReview(w: *std.Io.Writer, in: Input, dir: []const u8, left_out: []const 
     try w.writeAll("\nReview it against the brief: what it asked for, whether the change does it, and what will break. Then give exactly one pleroma_verdict:\n" ++
         "- pass, when it does what the brief asks and nothing you found has to change;\n" ++
         "- fix, with notes: each thing to change, where, and why.\n");
-    if (in.same_model) try w.writeAll("\nThe author ran on Claude, as you do: this is a same-model review, so look hardest at what you would miss in your own work.\n");
+    if (in.same_model) {
+        if (in.aeon_harness) |h| {
+            try w.print("\nThe author ran on {s}, as you do: this is a same-model review, so look hardest at what you would miss in your own work.\n", .{h});
+        } else {
+            try w.writeAll("\nThe author ran on Claude, as you do: this is a same-model review, so look hardest at what you would miss in your own work.\n");
+        }
+    }
     try w.writeAll("\nThen end your turn.\n");
 }
 
@@ -325,7 +333,7 @@ const Job = struct {
 
 /// What a job found in the State: its Input (verify still to fill), and the verify command for a
 /// boot job's verify.txt.
-const Found = struct { in: Input, verify_command: ?[]const u8 };
+const Found = struct { in: Input, verify_command: ?[]const u8, author_kind: @import("../core/model.zig").AgentKind, author_harness: ?[]const u8 };
 
 /// Writes each review packet on a worker thread of its own, and reports it to the Hub.
 /// Initialise in place.
@@ -486,9 +494,16 @@ pub const ReviewPacker = struct {
         const found = (self.find(a, job) catch |err| {
             return self.logger.write(.warn, "review: can't read {s} round {d} from the State, so its packet waits for the next start: {t}", .{ job.agent, job.round, err });
         }) orelse return self.logger.write(.info, "review: dropped {s} round {d}'s packet: it is no longer being packed", .{ job.agent, job.round });
+        const engine = self.preflight.resolvedAeonEngine(a);
         var in = found.in;
+        in.aeon_harness = engine.harness;
+        in.same_model = if (engine.kind == .claude)
+            found.author_kind == .claude
+        else
+            found.author_kind == .custom and std.mem.eql(u8, found.author_harness orelse "", engine.harness orelse "");
         // The switch first: with it off nothing of the folder's trust is read.
-        in.author_dir = self.grant_author_folder and self.preflight.claudeTrusts(a, in.cwd);
+        // Non-Claude harnesses (e.g. agy) don't have Claude's trust prompt.
+        in.author_dir = self.grant_author_folder and (engine.kind != .claude or self.preflight.claudeTrusts(a, in.cwd));
 
         var why: []const u8 = "";
         var failed: ?[]const u8 = null;
@@ -501,7 +516,7 @@ pub const ReviewPacker = struct {
             if (self.pack(a, io, job, &in, found.verify_command, &why)) |_| {
                 if (self.isStopping()) return self.stoppedNote(job);
                 fingerprint = fp;
-                self.checkHome(a, &home, &failed);
+                self.checkHome(a, engine, &home, &failed);
             } else |err| failed = if (why.len > 0) why else @errorName(err);
         } else |err| {
             // A stop fails the fingerprint's git calls too: that is no failure to report.
@@ -512,7 +527,7 @@ pub const ReviewPacker = struct {
         if (self.isStopping()) return self.stoppedNote(job);
 
         const report: ?[]const u8 = if (failed) |f| reportText(a, f) catch "out of memory" else null;
-        const res = self.hub.submit(a, .system, .{ .packet_written = .{ .agent = job.agent, .round = job.round, .aeon_home = home, .failed = report, .fingerprint = fingerprint, .author_dir = in.author_dir } }) catch |err| {
+        const res = self.hub.submit(a, .system, .{ .packet_written = .{ .agent = job.agent, .round = job.round, .aeon_home = home, .failed = report, .fingerprint = fingerprint, .author_dir = in.author_dir, .aeon_agent = engine.kind, .aeon_harness = engine.harness } }) catch |err| {
             return self.logger.write(.warn, "review: can't report {s} round {d}'s packet: {t}", .{ job.agent, job.round, err });
         };
         switch (res) {
@@ -525,8 +540,18 @@ pub const ReviewPacker = struct {
     }
 
     /// Horos's home, made and checked: home is its path, or failed says why not.
-    fn checkHome(self: *ReviewPacker, a: Allocator, home: *?[]const u8, failed: *?[]const u8) void {
-        const check = self.preflight.ensureAeonHome(a, horos) catch |err| preflight_mod.HomeCheck{ .failed = @errorName(err) };
+    fn checkHome(self: *ReviewPacker, a: Allocator, engine: preflight_mod.AeonEngine, home: *?[]const u8, failed: *?[]const u8) void {
+        if (engine.kind == .custom) {
+            const hcheck = self.preflight.checkCustomHarness(a, engine.harness) catch |err| {
+                failed.* = @errorName(err);
+                return;
+            };
+            if (hcheck) |refusal| {
+                failed.* = refusal.message;
+                return;
+            }
+        }
+        const check = self.preflight.ensureAeonHomeFor(a, horos, engine.kind == .claude) catch |err| preflight_mod.HomeCheck{ .failed = @errorName(err) };
         switch (check) {
             // A path with its bytes changed would be a cwd that doesn't exist.
             .ok => |p| if (std.unicode.utf8ValidateSlice(p)) {
@@ -581,6 +606,8 @@ pub const ReviewPacker = struct {
                         .same_model = ag.kind == .claude,
                     },
                     .verify_command = if (g.verify) |v| try ar.dupe(u8, v) else null,
+                    .author_kind = ag.kind,
+                    .author_harness = if (ag.harness) |h| try ar.dupe(u8, h) else null,
                 };
             }
         }.f);

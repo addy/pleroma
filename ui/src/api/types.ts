@@ -21,11 +21,13 @@ export interface Archon {
 export interface Ask { seq: number; ts: number; archon: string; archon_name: string; agent: string; agent_name: string; kind: string; text: string; choices: string[];
   /** The request an approval ask is about. Absent on every other ask. */
   request?: number }
-export interface Aeon { id: string; name: string; job: string; kind: string; state: string; state_since_ms: number; rex_session: string | null; rex_window: string | null;
+export interface Aeon { id: string; name: string; job: string; kind: string; harness?: string | null; glyph?: string | null; state: string; state_since_ms: number; rex_session: string | null; rex_window: string | null;
   /** The Familiar he is reviewing, the round he is on, and how many wait behind it. Absent from an older server. */
   reviewing?: string | null; round?: number | null; queued?: number }
 /** The API billing module's tally; absent while the module is off. */
 export interface ApiTally { month: string; month_name: string; spent_usd: number; budget_usd: number; key: boolean }
+/** External Abraxas principal summary; absent while Abraxas is disabled. */
+export interface AbraxasStatus { enabled: boolean; unread: number }
 /** An Archon's gated GitHub action (kind merge, comment, review, push, ...). conditions are a merge's. */
 export interface Request {
   seq: number; archon: string; archon_name: string; kind: string; repo: string; summary: string; display: string;
@@ -35,7 +37,7 @@ export interface Request {
   /** The pull request or issue number the action names; null when it has none. */
   number: number | null;
 }
-export interface StateView { seq: number; archons: Archon[]; asks: Ask[]; aeons?: Aeon[]; api?: ApiTally;
+export interface StateView { seq: number; archons: Archon[]; asks: Ask[]; aeons?: Aeon[]; api?: ApiTally; abraxas?: AbraxasStatus;
   /** Open and recent requests; absent while there are none. */
   requests?: Request[] }
 export interface JumpReply { jumped: boolean; session: string | null; message: string }
@@ -57,15 +59,21 @@ export interface HarnessInfo {
   glyph: string;
   description: string;
   command: string[];
+  default_model?: string | null;
+  default_effort?: string | null;
 }
 export interface HarnessesView {
   default_agent: string;
+  default_familiar?: string;
+  default_aeon?: string;
   harnesses: HarnessInfo[];
 }
 export type HarnessRequest =
-  | { action: "add"; name: string; cmd?: string; resume?: string; model_flag?: string; add_dir_flag?: string; glyph?: string; description?: string }
+  | { action: "add"; name: string; cmd?: string; resume?: string; model_flag?: string; effort_flag?: string; add_dir_flag?: string; default_model?: string; default_effort?: string; glyph?: string; description?: string }
   | { action: "remove"; name: string }
-  | { action: "default"; name: string };
+  | { action: "default"; name: string }
+  | { action: "default_familiar"; name: string }
+  | { action: "default_aeon"; name: string };
 
 /** Client-side codes: not_running, unreachable, timeout, bad_reply (with the validator's path). The rest come from the server. */
 export type Failure = { ok: false; code: string; message: string; status?: number; path?: string };

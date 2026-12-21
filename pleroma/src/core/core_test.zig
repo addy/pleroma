@@ -2674,7 +2674,7 @@ test "wake_aeon's refusals" {
     defer f.deinit();
     try world(&f);
     const agent = try f.refusal(.{ .agent = "sabaoth" }, .{ .wake_aeon = .{ .aeon = "horos", .cwd = horos_home } }, .forbidden);
-    try testing.expectEqualStrings("Only the user wakes Aeons.", agent.message);
+    try testing.expectEqualStrings("Only the user or Abraxas wakes Aeons.", agent.message);
     const zeus = try f.refusal(.user, .{ .wake_aeon = .{ .aeon = "zeus", .cwd = horos_home } }, .no_such_agent);
     try testing.expectEqualStrings("No Aeon named 'zeus'. Aeons: Horos.", zeus.message);
     const no_cwd = try f.refusal(.user, .{ .wake_aeon = .{ .aeon = "Horos" } }, .bad_state);
@@ -5875,4 +5875,76 @@ test "a new base asks the user again about the same head, and the new base is ke
     _ = try f.ok(.user, .{ .approval_decide = .{ .ask = askSeq(o), .approve = true } });
     try testing.expectEqual(model.ApprovalStatus.waiting, statusOf(&f, seq));
     try testing.expectEqualStrings("release/2", f.st.requestBySeq(seq).?.base.?);
+}
+
+test "Horos on a custom harness (agy): created with harness, working marks review_taken, and same-model check compares harnesses" {
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = try f.summon("Sabaoth");
+    _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{
+        .slug = "prot",
+        .agent = .custom,
+        .harness = "proteus",
+        .cwd = "C:\\w\\prot",
+        .review = true,
+        .base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    } });
+    _ = try f.ok(.{ .agent = "sabaoth/prot" }, .{ .done = .{ .summary = "ready" } });
+    _ = try f.ok(.system, .{ .packet_written = .{
+        .agent = "sabaoth/prot",
+        .round = 1,
+        .aeon_home = horos_home,
+        .fingerprint = "fp1",
+        .author_dir = true,
+        .aeon_agent = .custom,
+        .aeon_harness = "agy",
+    } });
+    const h = f.st.get("horos").?;
+    try testing.expectEqual(model.AgentKind.custom, h.kind);
+    try testing.expectEqualStrings("agy", h.harness.?);
+    try testing.expectEqualStrings("sabaoth/prot", h.aeon.?.reviewing.?);
+    try testing.expect(!h.aeon.?.taken);
+
+    // Rex reporting working marks review_taken for a custom Aeon so the 90 s stall tick doesn't relaunch him.
+    _ = try f.ok(.system, .{ .program_status = .{ .agent = "horos", .status = status(.working) } });
+    try testing.expect(f.st.get("horos").?.aeon.?.taken);
+    f.now += (model.Limits{}).review_stall_ms + 1;
+    const t = try f.ok(.system, .tick);
+    try testing.expectEqual(@as(usize, 0), t.events.len);
+
+    // Verdict on a proteus Familiar by agy Horos is NOT a same-model review.
+    const v = try f.ok(.{ .agent = "horos" }, .{ .verdict = .{ .verdict = .pass, .fingerprint = "fp1" } });
+    const m = blk: {
+        for (v.events) |line| if (line.ev == .mail_sent) break :blk line.ev.mail_sent.text;
+        return error.TestExpectedMail;
+    };
+    try testing.expect(contains(m, "passed Horos's review"));
+    try testing.expect(!contains(m, "same-model review"));
+
+    // Verdict on an agy Familiar by agy Horos IS a same-model review.
+    _ = try f.ok(.{ .agent = "sabaoth" }, .{ .spawn = .{
+        .slug = "agyfam",
+        .agent = .custom,
+        .harness = "agy",
+        .cwd = "C:\\w\\agyfam",
+        .review = true,
+        .base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    } });
+    _ = try f.ok(.{ .agent = "sabaoth/agyfam" }, .{ .done = .{ .summary = "ready2" } });
+    _ = try f.ok(.system, .{ .packet_written = .{
+        .agent = "sabaoth/agyfam",
+        .round = 1,
+        .aeon_home = horos_home,
+        .fingerprint = "fp2",
+        .author_dir = true,
+        .aeon_agent = .custom,
+        .aeon_harness = "agy",
+    } });
+    const v2 = try f.ok(.{ .agent = "horos" }, .{ .verdict = .{ .verdict = .pass, .fingerprint = "fp2" } });
+    const m2 = blk: {
+        for (v2.events) |line| if (line.ev == .mail_sent) break :blk line.ev.mail_sent.text;
+        return error.TestExpectedMail;
+    };
+    try testing.expect(contains(m2, "same-model review"));
 }

@@ -89,6 +89,17 @@ test "rexServerPath follows PLEROMA_REX and OS layout" {
         defer env3.deinit();
         try env3.put("PLEROMA_REX", "rex.com");
         try testing.expectEqualStrings("bin\\rex-server.exe", try paths.rexServerPath(arena, &env3));
+
+        // Rex 1.1+ layout: rex.exe and rex-server.exe sit side by side in bin\.
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+        try tmp.dir.createDirPath(testing.io, "bin");
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "bin/rex.exe", .data = "MZ" });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "bin/rex-server.exe", .data = "MZ" });
+        const bin_rex = try std.fs.path.join(arena, &.{ root, "bin", "rex.exe" });
+        const bin_srv = try std.fs.path.join(arena, &.{ root, "bin", "rex-server.exe" });
+        try testing.expectEqualStrings(bin_srv, try paths.rexServerPathFor(arena, testing.io, bin_rex));
     } else {
         var env = Map.init(testing.allocator);
         defer env.deinit();

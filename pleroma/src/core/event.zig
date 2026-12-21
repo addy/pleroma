@@ -69,7 +69,15 @@ pub const ReviewEscalated = struct { agent: []const u8, round: u32, reason: mode
 /// `by` is the decider's agent id.
 pub const ReviewFinished = struct { agent: []const u8, round: u32, verdict: model.Verdict, by: []const u8, notes: ?[]const u8 = null };
 pub const ReviewCancelled = struct { agent: []const u8, round: u32, why: model.CancelReason };
-pub const Launched = struct { agent: []const u8, token_hash: []const u8, session_id: ?[]const u8 = null, mode: LaunchMode };
+pub const Launched = struct {
+    agent: []const u8,
+    token_hash: []const u8,
+    session_id: ?[]const u8 = null,
+    mode: LaunchMode,
+    /// Optional engine override for Aeon relaunches when default_aeon changes.
+    agent_kind: ?AgentKind = null,
+    harness: ?[]const u8 = null,
+};
 pub const StateChanged = struct { agent: []const u8, from: AgentState, to: AgentState, cause: machine.Cause };
 /// Read-only placeholder for retired v1 log lines so historical logs keep sequential replay.
 pub const LegacyNoop = struct {};
@@ -120,7 +128,13 @@ pub const KameaCast = struct {
 };
 
 /// An Aeon's first appearance. id is a model.aeons id.
-pub const AeonCreated = struct { id: []const u8, name: []const u8, cwd: []const u8 };
+pub const AeonCreated = struct {
+    id: []const u8,
+    name: []const u8,
+    cwd: []const u8,
+    agent: ?AgentKind = null,
+    harness: ?[]const u8 = null,
+};
 
 /// The commit the review's diff starts from.
 pub const BaseRecorded = struct { agent: []const u8, base: []const u8 };

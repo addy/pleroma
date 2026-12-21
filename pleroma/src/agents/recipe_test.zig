@@ -182,6 +182,73 @@ test "custom harness expands placeholders and supports resume and model" {
     try testing.expect(std.mem.find(u8, res[8], "Pleroma: you were resumed.") != null);
 }
 
+test "agy and proteus presets expand model, effort, direct MCP, and session_id cleanly" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Agy Archon with preset default_model
+    var agy_spec = config.findPreset("agy").?;
+    agy_spec.default_model = "gemini-4-neon-high";
+    const agy_archon: recipe.Agent = .{
+        .id = "sabaoth",
+        .name = "Sabaoth",
+        .role = .archon,
+        .kind = .custom,
+        .harness = "agy",
+        .archon_id = "sabaoth",
+        .cwd = cwd_root,
+    };
+    const agy_start = try recipe.agentCommandWith(a, exes, dirs, agy_archon, .start, .{ .custom_harness = agy_spec });
+    try expectArgv(&.{
+        "agy", "--no-server", "--mode", "auto",
+        "--settings", data_root ++ sep ++ "adapters" ++ sep ++ "agy" ++ sep ++ "agent-settings.json",
+        "--add-dir", shared_root, "-i",
+        "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "sabaoth.md and start.",
+        "--model", "gemini-4-neon-high",
+    }, agy_start);
+    const agy_res = try recipe.agentCommandWith(a, exes, dirs, agy_archon, .@"resume", .{ .custom_harness = agy_spec });
+    try testing.expectEqualStrings("-c", agy_res[8]);
+
+    // Proteus Familiar with preset default_model + default_effort, direct MCP, role file, and session_id
+    var prot_spec = config.findPreset("proteus").?;
+    prot_spec.default_model = "gemini-helium";
+    prot_spec.default_effort = "high";
+    const prot_fam: recipe.Agent = .{
+        .id = "sabaoth/worker",
+        .name = "worker",
+        .role = .familiar,
+        .kind = .custom,
+        .harness = "proteus",
+        .archon_id = "sabaoth",
+        .cwd = cwd_root,
+    };
+    const prot_start = try recipe.agentCommandWith(a, exes, dirs, prot_fam, .start, .{ .custom_harness = prot_spec });
+    try expectArgv(&.{
+        "proteus", "--yolo",
+        "--mcp-config", data_root ++ sep ++ "adapters" ++ sep ++ "proteus" ++ sep ++ "mcp.json",
+        "--append-system-prompt-file", data_root ++ sep ++ "adapters" ++ sep ++ "roles" ++ sep ++ "familiar.md",
+        "--session-id", "pleroma-sabaoth/worker",
+        "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "sabaoth~worker.md and start.",
+        "--model", "gemini-helium",
+        "--effort", "high",
+    }, prot_start);
+
+    // Explicit spawn model/effort override harness defaults, and fresh omits --session-id
+    var prot_override = prot_fam;
+    prot_override.model = "gemini-4-neon";
+    prot_override.effort = .max;
+    const prot_fresh = try recipe.agentCommandWith(a, exes, dirs, prot_override, .fresh, .{ .custom_harness = prot_spec });
+    try expectArgv(&.{
+        "proteus", "--yolo",
+        "--mcp-config", data_root ++ sep ++ "adapters" ++ sep ++ "proteus" ++ sep ++ "mcp.json",
+        "--append-system-prompt-file", data_root ++ sep ++ "adapters" ++ sep ++ "roles" ++ sep ++ "familiar.md",
+        "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "sabaoth~worker.md and start.",
+        "--model", "gemini-4-neon",
+        "--effort", "max",
+    }, prot_fresh);
+}
+
 test "the Codex path a brief names is the file the Codex sink writes" {
     var st = State.init(testing.allocator);
     defer st.deinit();
@@ -370,4 +437,46 @@ test "an Aeon with the author's folder names his review settings, and nothing el
     // A Familiar's author_dir is ignored.
     const fam: recipe.Agent = .{ .id = "sabaoth/x", .name = "x", .role = .familiar, .kind = .claude, .archon_id = "sabaoth", .cwd = cwd_root, .session_id = sid, .author_dir = cwd_root };
     try testing.expectEqualStrings(data_root ++ sep ++ "adapters" ++ sep ++ "claude" ++ sep ++ "familiar-settings.json", try recipe.settingsPathFor(a, dirs, fam));
+}
+
+test "Horos on agy preset uses read-only sandbox settings, default_model, author_dir, and brief+review prompt" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agy_spec = config.findPreset("agy").?;
+    agy_spec.default_model = "gemini-4-neon-high";
+
+    const author = if (is_win) "C:\\work\\proteus-wt" else "/work/proteus-wt";
+    const horos_agy: recipe.Agent = .{
+        .id = "horos",
+        .name = "Horos",
+        .role = .aeon,
+        .kind = .custom,
+        .harness = "agy",
+        .archon_id = "horos",
+        .cwd = if (is_win) "C:\\h" else "/h",
+        .review = horos_review,
+        .author_dir = author,
+    };
+    const got = try recipe.agentCommandWith(a, exes, dirs, horos_agy, .start, .{ .custom_harness = agy_spec });
+    try expectArgv(&.{
+        "agy", "--no-server", "--mode", "auto", "--sandbox",
+        "--settings", data_root ++ sep ++ "adapters" ++ sep ++ "agy" ++ sep ++ "aeon-settings.json",
+        "--add-dir", shared_root,
+        "--add-dir", author,
+        "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "horos.md and your review at " ++ horos_review ++ ", then start.",
+        "--model", "gemini-4-neon-high",
+    }, got);
+
+    // Without author_dir, the second --add-dir pair is cleanly omitted.
+    var packet_only = horos_agy;
+    packet_only.author_dir = null;
+    const got_po = try recipe.agentCommandWith(a, exes, dirs, packet_only, .fresh, .{ .custom_harness = agy_spec });
+    try expectArgv(&.{
+        "agy", "--no-server", "--mode", "auto", "--sandbox",
+        "--settings", data_root ++ sep ++ "adapters" ++ sep ++ "agy" ++ sep ++ "aeon-settings.json",
+        "--add-dir", shared_root,
+        "-i", "Read your brief at " ++ shared_root ++ sep ++ "briefs" ++ sep ++ "horos.md and your review at " ++ horos_review ++ ", then start.",
+        "--model", "gemini-4-neon-high",
+    }, got_po);
 }

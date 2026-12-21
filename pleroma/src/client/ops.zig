@@ -67,6 +67,7 @@ pub fn whoami(c: *const Client, arena: Allocator) !Outcome {
     if (r.json != .object) return .{ .refused = "The server's answer wasn't understood." };
     const caller = str(r.json.object, "caller") orelse "";
     if (std.mem.eql(u8, caller, "user")) return .{ .ok = "You are the user." };
+    if (std.mem.eql(u8, caller, "abraxas")) return .{ .ok = "You are Abraxas, Pleroma's external orchestration principal." };
     const ag = objectOf(r.json.object.get("agent")) orelse return .{ .refused = "The server's answer wasn't understood." };
     const name = str(ag, "name") orelse "?";
     const state_raw = str(ag, "state") orelse "?";
@@ -88,7 +89,11 @@ pub fn whoami(c: *const Client, arena: Allocator) !Outcome {
 }
 
 pub fn send(c: *const Client, arena: Allocator, to: []const u8, text: []const u8, reply_to: ?u64) !Outcome {
-    const r = switch (try run(c, arena, .{ .send = .{ .to = to, .text = text, .reply_to = reply_to } })) {
+    return sendWithWake(c, arena, to, text, reply_to, false);
+}
+
+pub fn sendWithWake(c: *const Client, arena: Allocator, to: []const u8, text: []const u8, reply_to: ?u64, wake: bool) !Outcome {
+    const r = switch (try run(c, arena, .{ .send = .{ .to = to, .text = text, .reply_to = reply_to, .wake = wake } })) {
         .reply => |r| r,
         .end => |o| return o,
     };
@@ -446,13 +451,58 @@ pub fn codexAdd(c: *const Client, arena: Allocator, kind: model.CodexKind, text:
 }
 
 pub fn codexShow(c: *const Client, arena: Allocator, last: ?u32) !Outcome {
-    const path = if (last) |n| try std.fmt.allocPrint(arena, "/v1/codex?last={d}", .{n}) else "/v1/codex";
+    return codexShowFor(c, arena, null, last);
+}
+
+pub fn codexShowFor(c: *const Client, arena: Allocator, archon: ?[]const u8, last: ?u32) !Outcome {
+    const path = if (archon) |a|
+        (if (last) |n| try std.fmt.allocPrint(arena, "/v1/codex?archon={s}&last={d}", .{ a, n }) else try std.fmt.allocPrint(arena, "/v1/codex?archon={s}", .{a}))
+    else
+        (if (last) |n| try std.fmt.allocPrint(arena, "/v1/codex?last={d}", .{n}) else "/v1/codex");
     const r = switch (try settle(arena, c.get(arena, path))) {
         .reply => |r| r,
         .end => |o| return o,
     };
     const md = if (objectOf(r.json)) |o| str(o, "markdown") else null;
     return .{ .ok = md orelse return .{ .refused = "The server's answer wasn't understood." } };
+}
+
+pub fn rawGet(c: *const Client, arena: Allocator, path: []const u8) !Outcome {
+    const r = switch (try settle(arena, c.get(arena, path))) {
+        .reply => |r| r,
+        .end => |o| return o,
+    };
+    return .{ .ok = r.body };
+}
+
+pub fn summon(c: *const Client, arena: Allocator, name: ?[]const u8, goal: []const u8, cwd: []const u8, agent_slug: ?[]const u8) !Outcome {
+    const cmd: core.Command = if (agent_slug) |s| blk: {
+        if (std.mem.eql(u8, s, "claude")) break :blk .{ .summon = .{ .name = name, .goal = goal, .cwd = cwd, .agent = .claude } };
+        break :blk .{ .summon = .{ .name = name, .goal = goal, .cwd = cwd, .agent = .custom, .harness = s } };
+    } else .{ .summon = .{ .name = name, .goal = goal, .cwd = cwd } };
+    const r = switch (try run(c, arena, cmd)) {
+        .reply => |r| r,
+        .end => |o| return o,
+    };
+    const ev = findEvent(r, "archon_summoned") orelse return .{ .ok = "Summoned." };
+    const id = str(ev.body, "id") orelse "?";
+    const shown = str(ev.body, "name") orelse id;
+    return .{ .ok = try std.fmt.allocPrint(arena, "Summoned {s} ({s}).", .{ shown, id }) };
+}
+
+pub fn wakeTarget(c: *const Client, arena: Allocator, target: []const u8, fresh: bool) !Outcome {
+    if (model.aeonByName(target) != null) return wakeAeon(c, arena, target);
+    return runText(c, arena, .{ .wake = .{ .archon = target, .fresh = fresh } }, try std.fmt.allocPrint(arena, "Waking {s}.", .{target}));
+}
+
+pub fn sleepTarget(c: *const Client, arena: Allocator, target: ?[]const u8) !Outcome {
+    if (target) |t| {
+        if (model.aeonByName(t) != null) {
+            return runText(c, arena, .{ .sleep_aeon = .{ .aeon = t } }, try std.fmt.allocPrint(arena, "Putting {s} to sleep.", .{t}));
+        }
+        return runText(c, arena, .{ .sleep = .{ .archon = t } }, try std.fmt.allocPrint(arena, "Putting {s} to sleep.", .{t}));
+    }
+    return runText(c, arena, .{ .sleep = .{ .archon = null } }, "Putting all Archons, Familiars, and Aeons to sleep.");
 }
 
 /// Consults the oracle on the caller's Archon's square and phrases the reading.

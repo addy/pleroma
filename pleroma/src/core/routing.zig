@@ -12,6 +12,7 @@ const TokenHash = identity.TokenHash;
 
 pub const Caller = union(enum) {
     user,
+    abraxas,
     system,
     /// The agent's id.
     agent: []const u8,
@@ -24,8 +25,22 @@ pub const Resolved = union(enum) { agent: *const Agent, refused: Refusal };
 /// The user for the admin token with no agent id; the agent for its current
 /// token unless it is done, failed or retired; null otherwise. Never .system.
 pub fn authenticate(state: *const State, admin: TokenHash, agent_id: ?[]const u8, token: []const u8) ?Caller {
+    return authenticateWithAbraxas(state, admin, null, agent_id, token);
+}
+
+/// Like `authenticate`, also recognizing an optional dedicated Abraxas token.
+/// The Abraxas token strictly authenticates as `.abraxas` and can never escalate to `.user`.
+pub fn authenticateWithAbraxas(state: *const State, admin: TokenHash, abraxas: ?TokenHash, agent_id: ?[]const u8, token: []const u8) ?Caller {
     const id = agent_id orelse "";
-    if (id.len == 0) return if (identity.matches(admin, token)) .user else null;
+    if (id.len == 0) {
+        if (identity.matches(admin, token)) return .user;
+        if (abraxas) |ah| if (identity.matches(ah, token)) return .abraxas;
+        return null;
+    }
+    if (std.ascii.eqlIgnoreCase(id, model.abraxas_sender)) {
+        if (abraxas) |ah| if (identity.matches(ah, token)) return .abraxas;
+        return null;
+    }
     const a = state.get(id) orelse return null;
     const h = a.token_hash orelse return null;
     if (!identity.matches(h, token)) return null;
@@ -84,7 +99,7 @@ pub fn resolveFamiliar(arena: Allocator, state: *const State, caller: Caller, na
             }
             return refuseFmt(arena, .no_such_agent, "No Familiar named '{s}'.", .{name});
         },
-        .user, .system => {
+        .user, .abraxas, .system => {
             if (state.get(name)) |a| {
                 if (a.role == .familiar) return .{ .agent = a };
             }

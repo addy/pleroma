@@ -55,7 +55,7 @@ pub const usage =
     \\  agent mirrors (with PLEROMA_AGENT set):
     \\    send <to> <text> [--reply-to N] | reply <mail> <text> | inbox [--peek]
     \\    ask <text> [--choice C]... | state <state> | done <summary> | fail <reason>
-    \\    spawn <slug> --agent claude|<harness> [--model M] [--effort E]
+    \\    spawn <slug> [--agent claude|<harness>] [--model M] [--effort E]
     \\          [--worktree] [--cwd D] [--brief F] [--verify V] [--verify-timeout S] [--review] [--billing B]
     \\    pause <familiar> | resume <familiar> [--fresh] [--subscription]
     \\    verdict <familiar> pass|fix|fail [--notes N]
@@ -266,7 +266,8 @@ fn dispatch(l: *Lazy, arena: Allocator, name: []const u8, a: Args) !Outcome {
     }
     if (eql(u8, name, "spawn")) {
         try a.only(&.{ "agent", "model", "effort", "worktree", "cwd", "brief", "verify", "verify-timeout", "review", "billing" }, 1);
-        const spec = try parseAgentSpec(try a.need("agent"));
+        const agent_raw = a.value("agent") orelse defaultFamiliarFromConfig(arena);
+        const spec = try parseAgentSpec(agent_raw);
         const billing = if (a.value("billing")) |v| try parseEnum(model.Billing, v) else model.Billing.subscription;
         // With the module off here, an API spawn is refused before anything is sent.
         if (billing == .api and !apiBillingOn(arena)) {
@@ -424,6 +425,13 @@ fn defaultAgentFromConfig(arena: Allocator) []const u8 {
     const data_dir = paths.dataDir(arena, env) catch return config.resolveDefaultAgent(env, .{});
     const cfg = config.loadBestEffort(arena, rt.io(), data_dir);
     return config.resolveDefaultAgent(env, cfg);
+}
+
+fn defaultFamiliarFromConfig(arena: Allocator) []const u8 {
+    const env = rt.env();
+    const data_dir = paths.dataDir(arena, env) catch return config.resolveDefaultFamiliar(env, .{});
+    const cfg = config.loadBestEffort(arena, rt.io(), data_dir);
+    return config.resolveDefaultFamiliar(env, cfg);
 }
 
 fn summon(c: *const Client, arena: Allocator, name: ?[]const u8, goal: []const u8, cwd: []const u8, agent: model.AgentKind, harness: ?[]const u8) !Outcome {

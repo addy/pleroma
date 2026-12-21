@@ -1,4 +1,5 @@
 test {
+    _ = @import("abraxas_test.zig");
     _ = @import("agents/brief_test.zig");
     _ = @import("agents/configs_test.zig");
     _ = @import("agents/files_test.zig");

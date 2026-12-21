@@ -238,6 +238,8 @@ pub const State = struct {
     genesis: std.StringArrayHashMapUnmanaged(*Genesis) = .empty,
     /// The latest cast, by Archon id.
     casts: std.StringArrayHashMapUnmanaged(*Cast) = .empty,
+    /// Mail read cursor for the external Abraxas principal.
+    abraxas_read_through: u64 = 0,
     next_seq: u64 = 1,
 
     pub fn init(gpa: Allocator) State {
@@ -319,6 +321,10 @@ pub const State = struct {
                 a.launched_ms = ts;
                 a.long_run_reported = false;
                 a.launched_billing = a.billing;
+                if (e.agent_kind) |k| {
+                    a.kind = k;
+                    a.harness = if (e.harness) |hs| try self.dupe(hs) else null;
+                }
                 // Every launch gets a new tab: the old one's ids no longer name this agent (P3 call 18).
                 a.rex_session = null;
                 a.rex_window = null;
@@ -336,8 +342,10 @@ pub const State = struct {
             },
             .legacy_noop => {},
             .mail_sent => |e| {
-                if (!self.by_id.contains(e.to)) return error.UnknownAgent;
-                if (!self.by_id.contains(e.from) and !std.mem.eql(u8, e.from, model.system_sender)) return error.UnknownAgent;
+                const to_abraxas = std.mem.eql(u8, e.to, model.abraxas_sender);
+                const from_special = std.mem.eql(u8, e.from, model.system_sender) or std.mem.eql(u8, e.from, model.abraxas_sender);
+                if (!to_abraxas and !self.by_id.contains(e.to)) return error.UnknownAgent;
+                if (!from_special and !self.by_id.contains(e.from)) return error.UnknownAgent;
                 const m = try self.mem().create(Mail);
                 m.* = .{
                     .seq = seq,
@@ -353,8 +361,12 @@ pub const State = struct {
                 self.mail.appendAssumeCapacity(m);
             },
             .mail_read => |e| {
-                const a = self.mut(e.agent) orelse return error.UnknownAgent;
-                a.read_through = @max(a.read_through, e.through);
+                if (std.mem.eql(u8, e.agent, model.abraxas_sender)) {
+                    self.abraxas_read_through = @max(self.abraxas_read_through, e.through);
+                } else {
+                    const a = self.mut(e.agent) orelse return error.UnknownAgent;
+                    a.read_through = @max(a.read_through, e.through);
+                }
             },
             .ask_opened => |e| {
                 if (!self.by_id.contains(e.archon) or !self.by_id.contains(e.agent)) return error.UnknownAgent;
@@ -544,7 +556,8 @@ pub const State = struct {
                     .role = .aeon,
                     .name = e.name,
                     .archon = null,
-                    .kind = .claude,
+                    .kind = e.agent orelse .claude,
+                    .harness = e.harness,
                     .cwd = e.cwd,
                     .state = .starting,
                     .state_since_ms = ts,
@@ -766,12 +779,15 @@ pub const State = struct {
         return n;
     }
 
-    /// Mail to the agent after its read_through, skipping withdrawn mail.
+    /// Mail to the agent (or "abraxas") after its read_through, skipping withdrawn mail.
     pub fn unread(self: *const State, arena: Allocator, agent_id: []const u8) ![]const *const Mail {
         var out: std.ArrayList(*const Mail) = .empty;
-        const a = self.by_id.get(agent_id) orelse return out.items;
+        const read_through: u64 = if (std.mem.eql(u8, agent_id, model.abraxas_sender))
+            self.abraxas_read_through
+        else
+            (self.by_id.get(agent_id) orelse return out.items).read_through;
         for (self.mail.items) |m| {
-            if (m.withdrawn or m.seq <= a.read_through) continue;
+            if (m.withdrawn or m.seq <= read_through) continue;
             if (std.mem.eql(u8, m.to, agent_id)) try out.append(arena, m);
         }
         return out.items;

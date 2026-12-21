@@ -634,7 +634,21 @@ pub const RexSink = struct {
                 const s = inf.session orelse return;
                 const w = inf.window orelse return;
                 try self.live();
-                self.rex.rename(a, s, w, e.title) catch |err| return self.fail("rename", err);
+                // core emits default "◈" for custom harnesses; preserve the configured harness glyph
+                // (e.g. "✦" for agy, "❖" for proteus) while keeping custom titles in tests intact.
+                const title = blk: {
+                    if (inf.kind == .custom) {
+                        if (self.glyphFor(a, inf)) |g| {
+                            if (g.len > 0 and !std.mem.eql(u8, g, "◈")) {
+                                if (std.mem.find(u8, e.title, " ◈")) |pos| {
+                                    break :blk try std.fmt.allocPrint(a, "{s} {s}{s}", .{ e.title[0..pos], g, e.title[pos + " ◈".len ..] });
+                                }
+                            }
+                        }
+                    }
+                    break :blk e.title;
+                };
+                self.rex.rename(a, s, w, title) catch |err| return self.fail("rename", err);
             },
             .close_tab => |e| {
                 // Ids carried from when the close was made (a relaunch, an Aeon's sleep, a bind to a

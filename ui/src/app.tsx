@@ -221,7 +221,7 @@ export function App(p: AppProps): ReactNode {
       if (r.ok) {
         setOverlayR({
           kind: "harnesses", loading: false, busy: false, error: null,
-          defaultAgent: r.value.default_agent, harnesses: r.value.harnesses,
+          defaultAgent: r.value.default_agent, defaultFamiliar: r.value.default_familiar, defaultAeon: r.value.default_aeon, harnesses: r.value.harnesses,
           selected: clamp(cur.selected, 0, Math.max(0, r.value.harnesses.length - 1)),
         });
       } else {
@@ -244,7 +244,7 @@ export function App(p: AppProps): ReactNode {
         const idx = r.value.harnesses.findIndex((h) => h.name === req.name);
         setOverlayR({
           kind: "harnesses", loading: false, busy: false, error: null,
-          defaultAgent: r.value.default_agent, harnesses: r.value.harnesses,
+          defaultAgent: r.value.default_agent, defaultFamiliar: r.value.default_familiar, defaultAeon: r.value.default_aeon, harnesses: r.value.harnesses,
           selected: idx >= 0 ? idx : clamp(now.selected, 0, Math.max(0, r.value.harnesses.length - 1)),
         });
       } else {
@@ -328,7 +328,7 @@ export function App(p: AppProps): ReactNode {
           const idx = r.value.harnesses.findIndex((h) => h.name === name);
           setOverlayR({
             kind: "harnesses", loading: false, busy: false, error: null,
-            defaultAgent: r.value.default_agent, harnesses: r.value.harnesses,
+            defaultAgent: r.value.default_agent, defaultFamiliar: r.value.default_familiar, defaultAeon: r.value.default_aeon, harnesses: r.value.harnesses,
             selected: idx >= 0 ? idx : 0,
           });
         } else {
@@ -441,6 +441,14 @@ export function App(p: AppProps): ReactNode {
     if (key.name === "d") {
       if (!h.enabled) return setNote({ tone: "warn", text: "Add " + h.name + " first before making it default." });
       return mutateHarness({ action: "default", name: h.name }, "Default agent set to " + h.name + ".");
+    }
+    if (key.name === "f") {
+      if (!h.enabled) return setNote({ tone: "warn", text: "Add " + h.name + " first before making it default familiar." });
+      return mutateHarness({ action: "default_familiar", name: h.name }, "Default familiar set to " + h.name + ".");
+    }
+    if (key.name === "v") {
+      if (!h.enabled) return setNote({ tone: "warn", text: "Add " + h.name + " first before making it default aeon." });
+      return mutateHarness({ action: "default_aeon", name: h.name }, "Default aeon set to " + h.name + ".");
     }
   };
 

@@ -4,6 +4,8 @@
 
 const std = @import("std");
 const rt = @import("../rt.zig");
+const abraxas = @import("../abraxas.zig");
+const abraxas_mcp = @import("abraxas_mcp.zig");
 const config = @import("../config.zig");
 const http = @import("../net/http.zig");
 const core = @import("../core/core.zig");
@@ -51,6 +53,9 @@ const UiTicket = struct {
 pub const Api = struct {
     hub: *Hub,
     admin_hash: identity.TokenHash,
+    /// Optional dedicated Abraxas token hash; null when Abraxas is disabled.
+    abraxas_mutex: std.Io.Mutex = .init,
+    abraxas_hash: ?identity.TokenHash = null,
     /// For the Host check; set after listen.
     port: u16,
     log: log.Log,
@@ -105,6 +110,8 @@ pub const Api = struct {
             .{ .POST, "/v1/billing/report", billingReport },
             .{ .GET, "/v1/billing", billingGet },
             .{ .POST, "/v1/billing/reload", billingReload },
+            .{ .POST, "/v1/abraxas/reload", abraxasReload },
+            .{ .POST, "/v1/mcp", abraxasMcpRoute },
         };
         inline for (routes) |r| try server.route(r[0], r[1], wrap(r[2]), self);
         try server.routePrefix(.GET, kamea_prefix, wrap(kamea), self);
@@ -117,6 +124,59 @@ pub const Api = struct {
             try server.route(.GET, "/ui", uiStatic, self);
             try server.routeSubtree(.GET, "/ui/", uiStatic, self);
         }
+    }
+
+    pub fn currentAbraxasHash(self: *Api) ?identity.TokenHash {
+        const io = rt.io();
+        self.abraxas_mutex.lockUncancelable(io);
+        defer self.abraxas_mutex.unlock(io);
+        return self.abraxas_hash;
+    }
+
+    pub fn setAbraxasHash(self: *Api, h: ?identity.TokenHash) void {
+        const io = rt.io();
+        self.abraxas_mutex.lockUncancelable(io);
+        defer self.abraxas_mutex.unlock(io);
+        self.abraxas_hash = h;
+    }
+
+    pub fn reloadAbraxas(self: *Api) bool {
+        const next: ?identity.TokenHash = if (self.data_dir) |d| abraxas.loadHash(rt.io(), d) else null;
+        self.setAbraxasHash(next);
+        return next != null;
+    }
+
+    pub fn renderStateJson(self: *Api, arena: Allocator) ![]const u8 {
+        const cfg: config.Config = if (self.data_dir) |d| config.loadBestEffort(arena, rt.io(), d) else .{};
+        const clk = self.hub.clock;
+        const now = clk.nowFn(clk.ctx);
+        const bill: ?billing_mod.View = if (self.billing) |m| blk: {
+            const v = try m.view(arena, now);
+            break :blk if (v.enabled) v else null;
+        } else null;
+        const abraxas_on = self.currentAbraxasHash() != null;
+        const Q = struct { cfg: config.Config, bill: ?billing_mod.View, abraxas_on: bool };
+        return self.hub.query([]const u8, arena, Q{ .cfg = cfg, .bill = bill, .abraxas_on = abraxas_on }, struct {
+            fn run(q: Q, a: Allocator, st: *const State) anyerror![]const u8 {
+                return boundedView(a, st, q.cfg, q.bill, q.abraxas_on);
+            }
+        }.run);
+    }
+
+    pub fn renderAsksJson(self: *Api, arena: Allocator) ![]const u8 {
+        return self.hub.query([]const u8, arena, {}, struct {
+            fn run(_: void, a: Allocator, st: *const State) anyerror![]const u8 {
+                return Stringify.valueAlloc(a, .{ .ok = true, .asks = try askViews(a, st) }, .{});
+            }
+        }.run);
+    }
+
+    pub fn renderApprovalsJson(self: *Api, arena: Allocator) ![]const u8 {
+        return self.hub.query([]const u8, arena, {}, struct {
+            fn run(_: void, a: Allocator, st: *const State) anyerror![]const u8 {
+                return Stringify.valueAlloc(a, .{ .ok = true, .requests = try requestViews(a, st, try listedRequests(a, st.requests.items)) }, .{});
+            }
+        }.run);
     }
 
     fn ensureUiSessionToken(self: *Api) ![identity.token_len]u8 {
@@ -193,6 +253,7 @@ pub fn statusFor(code: routing.Code) u16 {
 const Who = union(enum) {
     anyone,
     user,
+    abraxas,
     agent: []const u8,
 };
 
@@ -324,12 +385,14 @@ fn authenticate(self: *Api, arena: Allocator, req: *const http.Request, res: *ht
     const auth = auth_opt.?;
     const token = if (std.mem.startsWith(u8, auth, "Bearer ")) auth["Bearer ".len..] else return denyWithHeaders(res, arena, cors_headers, "Missing token.");
     const agent_id = req.header("x-pleroma-agent");
-    const Q = struct { admin: identity.TokenHash, agent_id: ?[]const u8, token: []const u8, allow_final: bool };
+    const abraxas_h = self.currentAbraxasHash();
+    const Q = struct { admin: identity.TokenHash, abraxas: ?identity.TokenHash, agent_id: ?[]const u8, token: []const u8, allow_final: bool };
     const R = union(enum) { ok: Who, denied: []const u8 };
-    const r = try self.hub.query(R, arena, Q{ .admin = self.admin_hash, .agent_id = agent_id, .token = token, .allow_final = allow_final }, struct {
+    const r = try self.hub.query(R, arena, Q{ .admin = self.admin_hash, .abraxas = abraxas_h, .agent_id = agent_id, .token = token, .allow_final = allow_final }, struct {
         fn run(q: Q, a: Allocator, st: *const State) anyerror!R {
-            if (routing.authenticate(st, q.admin, q.agent_id, q.token)) |caller| return switch (caller) {
+            if (routing.authenticateWithAbraxas(st, q.admin, q.abraxas, q.agent_id, q.token)) |caller| return switch (caller) {
                 .user => .{ .ok = .user },
+                .abraxas => .{ .ok = .abraxas },
                 .agent => |id| .{ .ok = .{ .agent = try a.dupe(u8, id) } },
                 .system => unreachable,
             };
@@ -363,7 +426,9 @@ fn health(c: *Ctx) anyerror!void {
 fn whoami(c: *Ctx) anyerror!void {
     switch (c.who) {
         .user => try reply(c, .{ .ok = true, .caller = "user" }),
+        .abraxas => try reply(c, .{ .ok = true, .caller = "abraxas", .role = "abraxas" }),
         .agent => |id| {
+            markAeonReviewTaken(c, id);
             // Read before the query: the module calls the hub.
             const bill: ?money.Budget = if (c.api.billing) |m| (if (m.enabled()) m.budget(nowMs(c)) else null) else null;
             const Q = struct { id: []const u8, bill: ?money.Budget };
@@ -423,42 +488,77 @@ fn whoami(c: *Ctx) anyerror!void {
     }
 }
 
-fn parseCommandBody(arena: Allocator, raw: []const u8) !core.Command {
+fn parseCommandBody(arena: Allocator, raw: []const u8, default_agent: []const u8, default_familiar: []const u8) !core.Command {
     const Body = struct { command: core.Command };
-    if (std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always })) |parsed| {
+    // Fast path when neither summon nor spawn is present (most commands).
+    const maybe_summon_or_spawn = std.mem.find(u8, raw, "\"summon\"") != null or std.mem.find(u8, raw, "\"spawn\"") != null;
+    if (!maybe_summon_or_spawn) {
+        const parsed = try std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always });
         return parsed.command;
-    } else |first_err| {
-        // Support custom harness slugs directly in summon.agent / spawn.agent (e.g. "copilot" -> agent="custom", harness="copilot").
-        var val = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{ .allocate = .alloc_always }) catch return first_err;
-        if (val != .object) return first_err;
-        const cmd_ptr = val.object.getPtr("command") orelse return first_err;
-        if (cmd_ptr.* != .object) return first_err;
-        var rewritten = false;
-        inline for (.{ "summon", "spawn" }) |op| {
-            if (cmd_ptr.object.getPtr(op)) |op_ptr| {
-                if (op_ptr.* == .object) {
-                    if (op_ptr.object.get("agent")) |ag_val| {
-                        if (ag_val == .string and !std.mem.eql(u8, ag_val.string, "claude") and !std.mem.eql(u8, ag_val.string, "custom")) {
-                            const slug = ag_val.string;
-                            try op_ptr.object.put(arena, "agent", .{ .string = "custom" });
-                            if (op_ptr.object.get("harness") == null) {
-                                try op_ptr.object.put(arena, "harness", .{ .string = slug });
-                            }
+    }
+
+    // Normalize summon/spawn: apply default_agent / default_familiar when `agent` is omitted,
+    // and rewrite custom harness slugs (e.g. "agy", "proteus", "copilot") to agent="custom", harness="<slug>".
+    var val = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{ .allocate = .alloc_always }) catch {
+        const parsed = try std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always });
+        return parsed.command;
+    };
+    if (val != .object) {
+        const parsed = try std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always });
+        return parsed.command;
+    }
+    const cmd_ptr = val.object.getPtr("command") orelse {
+        const parsed = try std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always });
+        return parsed.command;
+    };
+    if (cmd_ptr.* != .object) {
+        const parsed = try std.json.parseFromSliceLeaky(Body, arena, raw, .{ .allocate = .alloc_always });
+        return parsed.command;
+    }
+    var rewritten = false;
+    inline for (.{ .{ "summon", default_agent }, .{ "spawn", default_familiar } }) |pair| {
+        const op = pair[0];
+        const fallback = pair[1];
+        if (cmd_ptr.object.getPtr(op)) |op_ptr| {
+            if (op_ptr.* == .object) {
+                const ag_opt = op_ptr.object.get("agent");
+                if (ag_opt == null or ag_opt.? == .null) {
+                    if (std.mem.eql(u8, fallback, "claude")) {
+                        if (std.mem.eql(u8, op, "spawn")) {
+                            try op_ptr.object.put(arena, "agent", .{ .string = "claude" });
                             rewritten = true;
                         }
+                    } else {
+                        try op_ptr.object.put(arena, "agent", .{ .string = "custom" });
+                        if (op_ptr.object.get("harness") == null or op_ptr.object.get("harness").? == .null) {
+                            try op_ptr.object.put(arena, "harness", .{ .string = fallback });
+                        }
+                        rewritten = true;
+                    }
+                } else if (ag_opt.? == .string) {
+                    const slug = ag_opt.?.string;
+                    if (!std.mem.eql(u8, slug, "claude") and !std.mem.eql(u8, slug, "custom")) {
+                        try op_ptr.object.put(arena, "agent", .{ .string = "custom" });
+                        if (op_ptr.object.get("harness") == null or op_ptr.object.get("harness").? == .null) {
+                            try op_ptr.object.put(arena, "harness", .{ .string = slug });
+                        }
+                        rewritten = true;
                     }
                 }
             }
         }
-        if (!rewritten) return first_err;
-        const normalized = try Stringify.valueAlloc(arena, val, .{});
-        const parsed = try std.json.parseFromSliceLeaky(Body, arena, normalized, .{ .allocate = .alloc_always });
-        return parsed.command;
     }
+    const src = if (rewritten) try Stringify.valueAlloc(arena, val, .{}) else raw;
+    const parsed = try std.json.parseFromSliceLeaky(Body, arena, src, .{ .allocate = .alloc_always });
+    return parsed.command;
 }
 
 fn command(c: *Ctx) anyerror!void {
-    var cmd = parseCommandBody(c.arena, c.req.body) catch |err| {
+    const env = c.api.env orelse rt.env();
+    const cfg: config.Config = if (c.api.data_dir) |d| config.loadBestEffort(c.arena, rt.io(), d) else .{};
+    const default_agent = config.resolveDefaultAgent(env, cfg);
+    const default_familiar = config.resolveDefaultFamiliar(env, cfg);
+    var cmd = parseCommandBody(c.arena, c.req.body, default_agent, default_familiar) catch |err| {
         return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Malformed command: {t}.", .{err}));
     };
     const caller = callerOf(c.who);
@@ -469,7 +569,11 @@ fn command(c: *Ctx) anyerror!void {
     }
     if (cmd == .send and cmd.send.to.len == 0) {
         if (cmd.send.reply_to) |seq| {
-            const me: []const u8 = if (c.who == .agent) c.who.agent else "";
+            const me: []const u8 = switch (c.who) {
+                .agent => |id| id,
+                .abraxas => model.abraxas_sender,
+                else => "",
+            };
             const R = union(enum) { to: []const u8, refused: []const u8 };
             const r = try c.api.hub.query(R, c.arena, .{ seq, me }, struct {
                 fn run(q: struct { u64, []const u8 }, a: Allocator, st: *const State) anyerror!R {
@@ -510,7 +614,8 @@ fn command(c: *Ctx) anyerror!void {
 fn inbox(c: *Ctx) anyerror!void {
     const id = switch (c.who) {
         .agent => |id| id,
-        else => return fail(c.res, c.arena, .forbidden, "Only agents have an inbox."),
+        .abraxas => model.abraxas_sender,
+        else => return fail(c.res, c.arena, .forbidden, "Only agents and Abraxas have an inbox."),
     };
     const Body = struct { peek: bool = false };
     const body: Body = if (std.mem.trim(u8, c.req.body, " \t\r\n").len == 0) .{} else std.json.parseFromSliceLeaky(Body, c.arena, c.req.body, .{}) catch {
@@ -533,18 +638,14 @@ fn inbox(c: *Ctx) anyerror!void {
         }
     }.run);
     if (!body.peek and mail.len > 0) {
-        _ = try c.api.hub.submit(c.arena, .{ .agent = id }, .{ .mark_read = .{ .through = mail[mail.len - 1].seq } });
+        _ = try c.api.hub.submit(c.arena, callerOf(c.who), .{ .mark_read = .{ .through = mail[mail.len - 1].seq } });
     }
     try reply(c, .{ .ok = true, .mail = mail });
 }
 
 fn asks(c: *Ctx) anyerror!void {
-    if (c.who != .user) return fail(c.res, c.arena, .forbidden, "Only the user reads the ask queue.");
-    const body = try c.api.hub.query([]const u8, c.arena, {}, struct {
-        fn run(_: void, a: Allocator, st: *const State) anyerror![]const u8 {
-            return Stringify.valueAlloc(a, .{ .ok = true, .asks = try askViews(a, st) }, .{});
-        }
-    }.run);
+    if (c.who != .user and c.who != .abraxas) return fail(c.res, c.arena, .forbidden, "Only the user or Abraxas reads the ask queue.");
+    const body = try c.api.renderAsksJson(c.arena);
     try sendJson(c, 200, body);
 }
 
@@ -567,10 +668,11 @@ fn approvalsRoute(c: *Ctx) anyerror!void {
 }
 
 fn codexRoute(c: *Ctx) anyerror!void {
+    if (c.who == .agent) markAeonReviewTaken(c, c.who.agent);
     const last_param = try queryParam(c.arena, c.req.query, "last");
     const last: usize = if (last_param) |s| std.fmt.parseInt(usize, s, 10) catch return fail(c.res, c.arena, .bad_input, "last must be a number.") else 20;
     const archon_param = try queryParam(c.arena, c.req.query, "archon");
-    if (c.who == .user and archon_param == null) return fail(c.res, c.arena, .bad_input, "archon is required.");
+    if ((c.who == .user or c.who == .abraxas) and archon_param == null) return fail(c.res, c.arena, .bad_input, "archon is required.");
     const Q = struct { who: Who, archon: ?[]const u8, last: usize, offset: i16 };
     const R = union(enum) { markdown: []const u8, refused: routing.Refusal };
     const r = try c.api.hub.query(R, c.arena, Q{ .who = c.who, .archon = archon_param, .last = last, .offset = clock.resolveOffset(c.api.utc_offset_min) }, struct {
@@ -595,24 +697,13 @@ fn codexRoute(c: *Ctx) anyerror!void {
 }
 
 fn stateView(c: *Ctx) anyerror!void {
-    if (c.who != .user) return fail(c.res, c.arena, .forbidden, "Only the user reads the whole state.");
-    const cfg: config.Config = if (c.api.data_dir) |d| config.loadBestEffort(c.arena, rt.io(), d) else .{};
-    // Read before the query: the module calls the hub. Off, the view is today's.
-    const bill: ?billing_mod.View = if (c.api.billing) |m| blk: {
-        const v = try m.view(c.arena, nowMs(c));
-        break :blk if (v.enabled) v else null;
-    } else null;
-    const Q = struct { cfg: config.Config, bill: ?billing_mod.View };
-    const body = try c.api.hub.query([]const u8, c.arena, Q{ .cfg = cfg, .bill = bill }, struct {
-        fn run(q: Q, a: Allocator, st: *const State) anyerror![]const u8 {
-            return boundedView(a, st, q.cfg, q.bill);
-        }
-    }.run);
+    if (c.who != .user and c.who != .abraxas) return fail(c.res, c.arena, .forbidden, "Only the user or Abraxas reads the whole state.");
+    const body = try c.api.renderStateJson(c.arena);
     try sendJson(c, 200, body);
 }
 
 fn events(c: *Ctx) anyerror!void {
-    if (c.who != .user) return failCtx(c, .forbidden, "Only the user follows the event stream.");
+    if (c.who != .user and c.who != .abraxas) return failCtx(c, .forbidden, "Only the user or Abraxas follows the event stream.");
     var last: u64 = 0;
     // With no since, the first frame goes out at once, even on an empty log.
     var send_now = true;
@@ -765,6 +856,27 @@ fn billingStatus(c: *Ctx) !void {
     });
 }
 
+/// POST /v1/abraxas/reload: re-reads `<data>/abraxas.token` without restarting serve.
+fn abraxasReload(c: *Ctx) anyerror!void {
+    if (c.who != .user) return fail(c.res, c.arena, .forbidden, "Only the user reloads Abraxas.");
+    const enabled = c.api.reloadAbraxas();
+    try reply(c, .{ .ok = true, .enabled = enabled });
+}
+
+/// POST /v1/mcp: Streamable HTTP JSON-RPC 2.0 MCP endpoint for Abraxas.
+fn abraxasMcpRoute(c: *Ctx) anyerror!void {
+    if (c.who != .abraxas) return fail(c.res, c.arena, .forbidden, "Use the Abraxas token for /v1/mcp.");
+    if (std.mem.trim(u8, c.req.body, " \t\r\n").len == 0) {
+        return fail(c.res, c.arena, .bad_input, "Empty MCP request body.");
+    }
+    const line = try abraxas_mcp.handleRequest(c.api, c.arena, c.req.body);
+    if (line) |resp| {
+        try sendJson(c, 200, resp);
+    } else {
+        try c.res.empty(202, c.cors_headers);
+    }
+}
+
 /// The hub's clock: a ManualClock in tests, so the month is fixed.
 fn nowMs(c: *Ctx) i64 {
     const clk = c.api.hub.clock;
@@ -778,9 +890,9 @@ fn usdOf(musd: u64) f64 {
 
 const kamea_prefix = "/v1/kamea/";
 
-/// GET /v1/kamea/{archon_id}: contract K, for the user only.
+/// GET /v1/kamea/{archon_id}: contract K, for the user or Abraxas.
 fn kamea(c: *Ctx) anyerror!void {
-    if (c.who != .user) return fail(c.res, c.arena, .forbidden, "Only the user reads the Kamea.");
+    if (c.who != .user and c.who != .abraxas) return fail(c.res, c.arena, .forbidden, "Only the user or Abraxas reads the Kamea.");
     const id = try percentDecode(c.arena, c.req.path[kamea_prefix.len..], false);
     const body = try c.api.hub.query(?[]const u8, c.arena, id, struct {
         fn run(archon_id: []const u8, a: Allocator, st: *const State) anyerror!?[]const u8 {
@@ -807,7 +919,10 @@ fn postHarnesses(c: *Ctx) anyerror!void {
         cmd: ?[]const u8 = null,
         @"resume": ?[]const u8 = null,
         model_flag: ?[]const u8 = null,
+        effort_flag: ?[]const u8 = null,
         add_dir_flag: ?[]const u8 = null,
+        default_model: ?[]const u8 = null,
+        default_effort: ?[]const u8 = null,
         glyph: ?[]const u8 = null,
         description: ?[]const u8 = null,
     };
@@ -824,7 +939,10 @@ fn postHarnesses(c: *Ctx) anyerror!void {
             .cmd = body.cmd,
             .resume_cmd = body.@"resume",
             .model_flag = body.model_flag,
+            .effort_flag = body.effort_flag,
             .add_dir_flag = body.add_dir_flag,
+            .default_model = body.default_model,
+            .default_effort = body.default_effort,
             .glyph = body.glyph,
             .description = body.description,
         }) catch |err| {
@@ -851,8 +969,18 @@ fn postHarnesses(c: *Ctx) anyerror!void {
             error.UnknownHarness => return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Harness '{s}' isn't enabled. Add it first.", .{body.name})),
             else => return err,
         };
+    } else if (std.mem.eql(u8, body.action, "default_familiar")) {
+        config.setDefaultFamiliar(c.arena, &cfg, body.name) catch |err| switch (err) {
+            error.UnknownHarness => return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Harness '{s}' isn't enabled. Add it first.", .{body.name})),
+            else => return err,
+        };
+    } else if (std.mem.eql(u8, body.action, "default_aeon")) {
+        config.setDefaultAeon(c.arena, &cfg, body.name) catch |err| switch (err) {
+            error.UnknownHarness => return fail(c.res, c.arena, .bad_input, try std.fmt.allocPrint(c.arena, "Harness '{s}' isn't enabled. Add it first.", .{body.name})),
+            else => return err,
+        };
     } else {
-        return fail(c.res, c.arena, .bad_input, "action must be add, remove or default.");
+        return fail(c.res, c.arena, .bad_input, "action must be add, remove, default, default_familiar or default_aeon.");
     }
     try config.save(c.arena, io, data_dir, cfg);
     const env = c.api.env orelse rt.env();
@@ -1102,7 +1230,7 @@ fn askViews(a: Allocator, st: *const State) ![]const AskView {
 
 /// bill is the billing module's view while it is on, else null: then the view is byte for byte
 /// as it was before the module.
-fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billing_mod.View) ![]const u8 {
+fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billing_mod.View, abraxas_on: bool) ![]const u8 {
     const Fam = struct {
         id: []const u8,
         name: []const u8,
@@ -1123,7 +1251,24 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
     };
     const Entry = struct { seq: u64, ts: i64, agent: []const u8, kind: model.CodexKind, text: []const u8 };
     const Arch = struct { id: []const u8, name: []const u8, kind: model.AgentKind, harness: ?[]const u8, glyph: ?[]const u8, goal: ?[]const u8, state: model.AgentState, state_since_ms: i64, unread: usize, rex_session: ?[]const u8, rex_window: ?[]const u8, familiars: []const Fam, codex: []const Entry };
-    const AeonView = struct { id: []const u8, name: []const u8, job: []const u8, kind: model.AgentKind, state: model.AgentState, state_since_ms: i64, rex_session: ?[]const u8, rex_window: ?[]const u8, reviewing: ?[]const u8, round: ?u32, queued: usize };
+    const AeonView = struct {
+        id: []const u8,
+        name: []const u8,
+        job: []const u8,
+        kind: model.AgentKind,
+        harness: ?[]const u8 = null,
+        glyph: ?[]const u8 = null,
+        state: model.AgentState,
+        state_since_ms: i64,
+        rex_session: ?[]const u8,
+        rex_window: ?[]const u8,
+        reviewing: ?[]const u8,
+        round: ?u32,
+        queued: usize,
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            return writeOmittingNull(self, jw, &.{ "harness", "glyph" });
+        }
+    };
     var archons: std.ArrayList(Arch) = .empty;
     for (st.agents()) |ag| {
         if (ag.role != .archon or ag.state == .retired) continue;
@@ -1164,6 +1309,7 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
         });
     }
     const ApiView = struct { month: []const u8, month_name: []const u8, spent_usd: f64, budget_usd: f64, key: bool };
+    const AbraxasView = struct { enabled: bool, unread: usize };
     const View = struct {
         ok: bool = true,
         seq: u64,
@@ -1173,8 +1319,9 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
         /// The open requests; left out when there are none.
         requests: ?[]const RequestView = null,
         api: ?ApiView = null,
+        abraxas: ?AbraxasView = null,
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            return writeOmittingNull(self, jw, &.{ "requests", "api" });
+            return writeOmittingNull(self, jw, &.{ "requests", "api", "abraxas" });
         }
     };
     const aeon_agents = try st.aeons(a);
@@ -1193,6 +1340,8 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
             .name = ag.name,
             .job = if (model.aeonById(ag.id)) |k| k.job else "",
             .kind = ag.kind,
+            .harness = if (ag.kind == .custom) ag.harness else null,
+            .glyph = if (ag.kind == .custom) config.glyphForCustom(cfg, ag.harness) else null,
             .state = ag.state,
             .state_since_ms = ag.state_since_ms,
             .rex_session = ag.rex_session,
@@ -1217,6 +1366,10 @@ fn boundedView(a: Allocator, st: *const State, cfg: config.Config, bill: ?billin
             .budget_usd = usdOf(b.budget.budget_musd),
             .key = b.key,
         } else null,
+        .abraxas = if (abraxas_on) .{
+            .enabled = true,
+            .unread = (try st.unread(a, model.abraxas_sender)).len,
+        } else null,
     }, .{});
 }
 
@@ -1236,8 +1389,13 @@ fn cutUtf8(s: []const u8, max: usize) []const u8 {
     return s[0..end];
 }
 
+pub fn displayNameOf(st: *const State, id: []const u8) []const u8 {
+    return displayName(st, id);
+}
+
 fn displayName(st: *const State, id: []const u8) []const u8 {
     if (std.mem.eql(u8, id, model.system_sender)) return "Pleroma";
+    if (std.mem.eql(u8, id, model.abraxas_sender)) return model.abraxas_name;
     return if (st.get(id)) |ag| ag.name else id;
 }
 
@@ -1265,6 +1423,12 @@ fn namesFor(c: *Ctx, events_json: []const u8) ![]const u8 {
             try s.beginObject();
             var seen: std.StringHashMapUnmanaged(void) = .empty;
             for (list) |id| {
+                if (std.mem.eql(u8, id, model.abraxas_sender)) {
+                    if ((try seen.getOrPut(a, model.abraxas_sender)).found_existing) continue;
+                    try s.objectField(model.abraxas_sender);
+                    try s.write(model.abraxas_name);
+                    continue;
+                }
                 const ag = st.get(id) orelse continue;
                 if ((try seen.getOrPut(a, ag.id)).found_existing) continue;
                 try s.objectField(ag.id);
@@ -1305,9 +1469,26 @@ fn isNamed(comptime name: []const u8, comptime names: []const []const u8) bool {
     return false;
 }
 
+/// For custom Aeon harnesses without Claude's UserPromptSubmit hook, a read-only MCP call
+/// (`whoami` or `codex_show`) while holding an untaken review proves the Aeon took his review.
+fn markAeonReviewTaken(c: *Ctx, id: []const u8) void {
+    const needs = c.api.hub.query(bool, c.arena, id, struct {
+        fn run(agent_id: []const u8, _: Allocator, st: *const State) anyerror!bool {
+            const ag = st.get(agent_id) orelse return false;
+            if (ag.role != .aeon or ag.kind != .custom) return false;
+            const rec = ag.aeon orelse return false;
+            return rec.reviewing != null and !rec.taken;
+        }
+    }.run) catch return;
+    if (needs) {
+        _ = c.api.hub.submit(c.arena, .{ .agent = id }, .prompt_submitted) catch {};
+    }
+}
+
 fn callerOf(who: Who) routing.Caller {
     return switch (who) {
         .user => .user,
+        .abraxas => .abraxas,
         .agent => |id| .{ .agent = id },
         .anyone => unreachable,
     };

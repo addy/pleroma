@@ -136,6 +136,8 @@ pub fn pathWithin(path: []const u8, root: []const u8) bool {
 
 pub const archon_pool = [_][]const u8{ "Ialdabaoth", "Iao", "Sabaoth", "Adonaios", "Astaphaios", "Ailoaios", "Horaios" };
 pub const system_sender = "pleroma";
+pub const abraxas_sender = "abraxas";
+pub const abraxas_name = "Abraxas";
 
 /// A standing agent that belongs to no Archon: its id (also its slug-safe key), its
 /// display name and its job.
@@ -240,7 +242,7 @@ pub fn validateSlug(slug: []const u8) SlugError!void {
 }
 
 fn isReserved(slug: []const u8) bool {
-    const words = [_][]const u8{ "archon", "user", "pleroma", "system", "index", "con", "prn", "aux", "nul" };
+    const words = [_][]const u8{ "archon", "user", "pleroma", "system", "abraxas", "index", "con", "prn", "aux", "nul" };
     for (words) |w| {
         if (std.mem.eql(u8, slug, w)) return true;
     }

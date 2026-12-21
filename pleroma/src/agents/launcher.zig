@@ -27,6 +27,7 @@ const files = @import("files.zig");
 const configs = @import("configs.zig");
 const roles = @import("roles.zig");
 const config = @import("../config.zig");
+const approvals_config = @import("../approvals/config.zig");
 const verify = @import("../server/verify.zig");
 
 const Allocator = std.mem.Allocator;
@@ -349,9 +350,14 @@ pub const Launcher = struct {
         if (mode != .@"resume") {
             const fresh = mode == .fresh;
             const codex_path = try recipe.codexPath(a, dirs, snap.a);
+            const approvals = approvals_config.load(a, io, self.data);
             const inline_role: ?[]const u8 = if (custom_spec) |spec|
-                (if (!config.usesPlaceholder(spec, mode, "{role_file}"))
-                    (if (snap.a.role == .archon) roles.archon else roles.familiar)
+                (if (!config.usesPlaceholderForRole(spec, snap.a.role, mode, "{role_file}"))
+                    switch (snap.a.role) {
+                        .archon => try files.renderArchonRole(a, io, env, self.data, approvals),
+                        .familiar => files.renderFamiliarRole(approvals),
+                        .aeon => roles.aeonRole(snap.a.id),
+                    }
                 else
                     null)
             else
@@ -365,7 +371,7 @@ pub const Launcher = struct {
                     } else null;
                     break :blk try brief.familiarBriefWithRole(a, snap.a.name, snap.archon_name, snap.a.cwd, codex_path, source, snap.tail, fresh, inline_role);
                 },
-                .aeon => try brief.aeonBrief(a, model.aeonById(snap.a.id) orelse return error.UnknownAeon, snap.a.cwd, codex_path, snap.tail, snap.review),
+                .aeon => try brief.aeonBriefWithRole(a, model.aeonById(snap.a.id) orelse return error.UnknownAeon, snap.a.cwd, codex_path, snap.tail, snap.review, inline_role),
             };
             _ = try files.writeBrief(a, io, self.shared, snap.a.id, bytes);
         }
@@ -385,7 +391,7 @@ pub const Launcher = struct {
     /// in place after the review: the next folder launch rewrites it (writeIfChanged), and a packet-only
     /// launch never reads it (its argv names aeon-settings.json).
     fn writeReviewSettings(self: *Launcher, a: Allocator, snap: Snap) !void {
-        if (snap.a.role != .aeon) return;
+        if (snap.a.role != .aeon or snap.a.kind != .claude) return;
         const folder = snap.a.author_dir orelse return;
         var dir = try std.Io.Dir.cwd().createDirPathOpen(rt.io(), self.data, .{});
         defer dir.close(rt.io());

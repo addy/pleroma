@@ -11,6 +11,7 @@ const platform = @import("../platform.zig");
 const rt = @import("../rt.zig");
 const paths = @import("../paths.zig");
 const config = @import("../config.zig");
+const abraxas = @import("../abraxas.zig");
 const log = @import("../log.zig");
 const http = @import("../net/http.zig");
 const identity = @import("../core/identity.zig");
@@ -269,6 +270,7 @@ fn run(gpa: Allocator, root: []const u8, port: u16, logger: Log) !u8 {
     var api: api_mod.Api = .{
         .hub = &hub,
         .admin_hash = identity.hash(&admin_token),
+        .abraxas_hash = abraxas.loadHash(io, root),
         .port = 0,
         .log = logger,
         .version = version,

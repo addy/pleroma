@@ -463,3 +463,44 @@ test "setUi, resetUi, and save round-trip preserve unknown top-level keys (api_b
     try testing.expect(parsed3.object.get("ui") == null);
     try testing.expectEqual(@as(i64, 50), parsed3.object.get("api_billing").?.object.get("budget_usd").?.integer);
 }
+
+test "preset overrides serialize compactly and default_familiar resolves with env > config > default" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    var cfg: config.Config = .{};
+    try config.addPresetOrCustom(a, &cfg, .{ .name = "agy", .default_model = "gemini-4-neon-high" });
+    try config.addPresetOrCustom(a, &cfg, .{ .name = "proteus", .default_model = "gemini-helium", .default_effort = "high" });
+    try config.setDefaultAgent(a, &cfg, "agy");
+    try config.setDefaultFamiliar(a, &cfg, "proteus");
+    try config.save(a, io, dir, cfg);
+
+    // Compact JSON uses "preset" plus only the overridden defaults (no dumped command array)
+    const raw = try tmp.dir.readFileAlloc(io, config.file_name, a, .limited(64 * 1024));
+    try testing.expect(std.mem.find(u8, raw, "\"default_agent\": \"agy\"") != null);
+    try testing.expect(std.mem.find(u8, raw, "\"default_familiar\": \"proteus\"") != null);
+    try testing.expect(std.mem.find(u8, raw, "\"preset\": \"agy\"") != null);
+    try testing.expect(std.mem.find(u8, raw, "\"default_model\": \"gemini-4-neon-high\"") != null);
+    try testing.expect(std.mem.find(u8, raw, "\"default_effort\": \"high\"") != null);
+    try testing.expect(std.mem.find(u8, raw, "\"command\":") == null);
+
+    // Reload round-trips full preset command + overridden defaults
+    const loaded = try config.load(a, io, dir);
+    const agy = config.findHarness(loaded, "agy").?;
+    try testing.expectEqualStrings("agy", agy.command[0]);
+    try testing.expectEqualStrings("gemini-4-neon-high", agy.default_model.?);
+    const prot = config.findHarness(loaded, "proteus").?;
+    try testing.expectEqualStrings("proteus", prot.command[0]);
+    try testing.expectEqualStrings("gemini-helium", prot.default_model.?);
+    try testing.expectEqualStrings("high", prot.default_effort.?);
+
+    var env = Map.init(gpa);
+    defer env.deinit();
+    try testing.expectEqualStrings("proteus", config.resolveDefaultFamiliar(&env, loaded));
+    try env.put("PLEROMA_DEFAULT_FAMILIAR", "claude");
+    try testing.expectEqualStrings("claude", config.resolveDefaultFamiliar(&env, loaded));
+}

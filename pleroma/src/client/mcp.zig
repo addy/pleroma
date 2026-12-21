@@ -6,12 +6,14 @@
 
 const std = @import("std");
 const rt = @import("../rt.zig");
+const abraxas = @import("../abraxas.zig");
 const model = @import("../core/model.zig");
 const log_mod = @import("../log.zig");
 const mcp = @import("../mcp/server.zig");
 const client_mod = @import("client.zig");
 const ops = @import("ops.zig");
 const paths = @import("../paths.zig");
+const config = @import("../config.zig");
 const billing_config = @import("../billing/config.zig");
 const approvals_config = @import("../approvals/config.zig");
 const gh = @import("../approvals/gh.zig");
@@ -50,21 +52,61 @@ const State = struct {
     api_billing: bool = false,
     /// The approvals switch with requests on, read once at start-up: the request tools are listed only then.
     approvals: bool = false,
+    /// Optional `--data D` override for `pleroma mcp --abraxas`.
+    data_override: ?[]const u8 = null,
 };
 
-/// args are the arguments after "mcp"; there are none.
+/// args are the arguments after "mcp": optional `--abraxas` and `--data D`.
 pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
-    _ = args;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const env = rt.env();
 
-    var server = mcp.Server.init(gpa, .{});
+    var abraxas_mode = false;
+    var data_override: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--abraxas")) {
+            abraxas_mode = true;
+        } else if (std.mem.eql(u8, args[i], "--data") and i + 1 < args.len) {
+            i += 1;
+            data_override = args[i];
+        }
+    }
+    if (!abraxas_mode and nonEmpty(env, "PLEROMA_AGENT") == null) {
+        if (nonEmpty(env, "PLEROMA_ROLE")) |r| {
+            if (std.mem.eql(u8, r, "abraxas")) abraxas_mode = true;
+        }
+    }
+
+    var server = mcp.Server.init(gpa, .{
+        .name = if (abraxas_mode) "pleroma-abraxas" else "pleroma",
+        .instructions = if (abraxas_mode)
+            "You are connected to Pleroma as Abraxas, an external orchestrator above the Archons. Observe state, message Archons via pleroma_send/pleroma_reply, read replies via pleroma_inbox, and manage lifecycle (summon, wake, sleep, pause, resume). Human-only asks, GitHub approvals, and Archon retirement remain exclusively with the user."
+        else
+            null,
+    });
     defer server.deinit();
-    var state: State = .{};
+    var state: State = .{ .data_override = data_override };
     var file_log: log_mod.FileLog = undefined;
 
-    if (nonEmpty(env, "PLEROMA_AGENT") != null) {
+    if (abraxas_mode) {
+        if (nonEmpty(env, "PLEROMA_MCP_LOG")) |path| {
+            if (log_mod.FileLog.open(rt.io(), std.Io.Dir.cwd(), path)) |l| {
+                file_log = l;
+                state.log = &file_log;
+            } else |_| {}
+        }
+        for (abraxas.mcp_tools) |t| {
+            try server.addTool(.{
+                .name = t.name,
+                .description = t.description,
+                .input_schema_json = t.schema,
+                .func = handleAbraxas,
+                .ctx = &state,
+            });
+        }
+    } else if (nonEmpty(env, "PLEROMA_AGENT") != null) {
         if (nonEmpty(env, "PLEROMA_MCP_LOG")) |path| {
             if (log_mod.FileLog.open(rt.io(), std.Io.Dir.cwd(), path)) |l| {
                 file_log = l;
@@ -310,9 +352,9 @@ const tools = [_]Tool{
     \\{"type":"object","properties":{"text":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}}},"required":["text"]}
     , .run = runAsk },
     .{ .name = "pleroma_spawn", .who = .{ .archon = true }, .description = "Spawn a Familiar to work for you.", .schema = 
-    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."}},"required":["slug","agent"]}
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. proteus, agy, copilot — see pleroma harness list). Omit to use the configured default Familiar harness."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."}},"required":["slug"]}
     , .run = runSpawn, .api_schema = 
-    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. copilot, codex — see pleroma harness list)."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."},"billing":{"type":"string","enum":["subscription","api"],"description":"Who pays for a Claude Familiar: the subscription (the default) or the user's API key. An API Familiar runs headless; Pleroma moves it to the subscription when the month's budget runs out."}},"required":["slug","agent"]}
+    \\{"type":"object","properties":{"slug":{"type":"string"},"agent":{"type":"string","description":"claude, or any configured harness (e.g. proteus, agy, copilot — see pleroma harness list). Omit to use the configured default Familiar harness."},"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh","max"]},"worktree":{"type":"boolean"},"cwd":{"type":"string"},"brief_file":{"type":"string"},"verify":{"type":"string","description":"A shell command Pleroma runs in the Familiar's folder when it calls pleroma_done, such as zig build test."},"verify_timeout_s":{"type":"integer","description":"Seconds before verify is stopped: 600 by default, at most 3600."},"review":{"type":"boolean","description":"Have Horos, the Verifier, review the work after verify passes (or at once, with no verify). The folder must be a git work tree with a commit: give the Familiar a git worktree of its own."},"billing":{"type":"string","enum":["subscription","api"],"description":"Who pays for a Claude Familiar: the subscription (the default) or the user's API key. An API Familiar runs headless; Pleroma moves it to the subscription when the month's budget runs out."}},"required":["slug"]}
     },
     .{ .name = "pleroma_pause", .who = .{ .archon = true }, .description = "Ask one of your Familiars to pause.", .schema = 
     \\{"type":"object","properties":{"familiar":{"type":"string"}},"required":["familiar"]}
@@ -422,8 +464,15 @@ fn runAsk(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
     return ops.ask(c, arena, text, choices);
 }
 
+fn defaultFamiliarFromConfig(arena: Allocator) []const u8 {
+    const env = rt.env();
+    const data_dir = paths.dataDir(arena, env) catch return config.resolveDefaultFamiliar(env, .{});
+    const cfg = config.loadBestEffort(arena, rt.io(), data_dir);
+    return config.resolveDefaultFamiliar(env, cfg);
+}
+
 fn runSpawn(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcome {
-    const agent_raw = a.string("agent");
+    const agent_raw = a.optString("agent") orelse defaultFamiliarFromConfig(arena);
     var kind: model.AgentKind = .claude;
     var harness: ?[]const u8 = null;
     if (a.bad == null) {
@@ -573,6 +622,90 @@ fn runWithdraw(c: *const Client, arena: Allocator, a: *Args) anyerror!ops.Outcom
     const request = a.uint("request", u64);
     if (a.check()) |o| return o;
     return ops.withdraw(c, arena, request);
+}
+
+fn handleAbraxas(ctx: ?*anyopaque, arena: Allocator, call: mcp.ToolCall) anyerror!mcp.ToolResult {
+    const state: *State = @ptrCast(@alignCast(ctx.?));
+    const client = Client.fromAbraxas(arena, rt.io(), rt.env(), state.data_override) catch |err| switch (err) {
+        error.MissingToken => return finish(state, call.name, "refused", .{ .text = "Abraxas is not enabled. Run 'pleroma abraxas enable' (or set PLEROMA_ABRAXAS_TOKEN).", .is_error = true }),
+        else => return finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true }),
+    };
+
+    var args: Args = .{ .arena = arena, .obj = call.arguments.object };
+    const outcome = runAbraxasTool(&client, arena, call.name, &args) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        _ = finish(state, call.name, "error", .{ .text = "" });
+        return err;
+    };
+    return switch (outcome) {
+        .ok => |text| finish(state, call.name, "ok", .{ .text = text }),
+        .refused => |msg| finish(state, call.name, "refused", .{ .text = msg, .is_error = true }),
+        .unreachable_server => finish(state, call.name, "unreachable", .{ .text = unreachable_text, .is_error = true }),
+    };
+}
+
+fn runAbraxasTool(c: *const Client, arena: Allocator, name: []const u8, a: *Args) anyerror!ops.Outcome {
+    if (std.mem.eql(u8, name, "pleroma_whoami")) return ops.whoami(c, arena);
+    if (std.mem.eql(u8, name, "pleroma_status")) return ops.rawGet(c, arena, "/v1/state");
+    if (std.mem.eql(u8, name, "pleroma_asks")) return ops.rawGet(c, arena, "/v1/asks");
+    if (std.mem.eql(u8, name, "pleroma_approvals")) return ops.rawGet(c, arena, "/v1/approvals");
+    if (std.mem.eql(u8, name, "pleroma_codex_show")) {
+        const archon = a.string("archon");
+        const last = a.optUint("last", u32);
+        if (a.check()) |o| return o;
+        return ops.codexShowFor(c, arena, archon, last);
+    }
+    if (std.mem.eql(u8, name, "pleroma_inbox")) {
+        const peek = a.flag("peek");
+        if (a.check()) |o| return o;
+        return ops.inbox(c, arena, peek);
+    }
+    if (std.mem.eql(u8, name, "pleroma_send")) {
+        const to = a.string("to");
+        const text = a.string("text");
+        const wake = a.flag("wake");
+        const reply_to = a.optUint("reply_to", u64);
+        if (a.check()) |o| return o;
+        return ops.sendWithWake(c, arena, to, text, reply_to, wake);
+    }
+    if (std.mem.eql(u8, name, "pleroma_reply")) {
+        const mail = a.uint("mail", u64);
+        const text = a.string("text");
+        if (a.check()) |o| return o;
+        return ops.reply(c, arena, mail, text);
+    }
+    if (std.mem.eql(u8, name, "pleroma_summon")) {
+        const name_opt = a.optString("name");
+        const goal = a.string("goal");
+        const cwd = a.string("cwd");
+        const agent = a.optString("agent");
+        if (a.check()) |o| return o;
+        return ops.summon(c, arena, name_opt, goal, cwd, agent);
+    }
+    if (std.mem.eql(u8, name, "pleroma_wake")) {
+        const target = a.string("target");
+        const fresh = a.flag("fresh");
+        if (a.check()) |o| return o;
+        return ops.wakeTarget(c, arena, target, fresh);
+    }
+    if (std.mem.eql(u8, name, "pleroma_sleep")) {
+        const target = a.optString("target");
+        if (a.check()) |o| return o;
+        return ops.sleepTarget(c, arena, target);
+    }
+    if (std.mem.eql(u8, name, "pleroma_pause")) {
+        const familiar = a.string("familiar");
+        if (a.check()) |o| return o;
+        return ops.pause(c, arena, familiar);
+    }
+    if (std.mem.eql(u8, name, "pleroma_resume")) {
+        const familiar = a.string("familiar");
+        const fresh = a.flag("fresh");
+        const sub = a.flag("subscription");
+        if (a.check()) |o| return o;
+        return ops.resumeFamiliar(c, arena, familiar, fresh, if (sub) .subscription else null);
+    }
+    return .{ .refused = "Unknown tool." };
 }
 
 fn nonEmpty(env: *const std.process.Environ.Map, key: []const u8) ?[]const u8 {

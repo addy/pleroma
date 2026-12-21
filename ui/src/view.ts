@@ -31,7 +31,9 @@ export interface ViewModel { counts: { archons: number; familiars: number; asks:
   /** Approved merges waiting on their conditions or in the merge queue; empty with approvals off. */
   approved: ApprovedRow[]; idle: string[]; rows: Row[]; detail: Detail | null;
   /** "API Nov $12.40/$100" while the API billing module is on, else null; apiOver: the budget is used up. */
-  api: string | null; apiOver: boolean }
+  api: string | null; apiOver: boolean;
+  /** "☉ Abraxas" (with unread count) while Abraxas is enabled, else null. */
+  abraxas?: string | null }
 
 const LIVE = new Set(["starting", "working", "waiting", "blocked", "pausing", "in_review"]);
 const FOLDED = new Set(["done", "failed"]);
@@ -165,6 +167,7 @@ export function buildView(s: StateView, nowMs: number, selectedArchon: string | 
     detail: chosen ? detailFor(chosen, nowMs, tzOffsetMin) : null,
     api: s.api ? apiText(s.api) : null,
     apiOver: s.api ? s.api.spent_usd >= s.api.budget_usd : false,
+    ...(s.abraxas?.enabled ? { abraxas: s.abraxas.unread > 0 ? `☉ Abraxas (${s.abraxas.unread})` : "☉ Abraxas" } : {}),
   };
 }
 

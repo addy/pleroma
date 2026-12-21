@@ -23,13 +23,14 @@ test "harness list, add preset, add custom, default, remove, and --json" {
     defer env.deinit();
     try env.put("PLEROMA_DATA", data);
 
-    // 1. list --json shows builtin + 3 presets
+    // 1. list --json shows builtin + 5 presets (agy, proteus, copilot, codex, opencode)
     const list0 = try harness.execute(a, io, &env, &.{ "list", "--json" });
     try testing.expectEqual(@as(u8, 0), list0.code);
     const v0 = try std.json.parseFromSliceLeaky(std.json.Value, a, list0.stdout, .{});
     try testing.expectEqual(true, v0.object.get("ok").?.bool);
     try testing.expectEqualStrings("claude", v0.object.get("default_agent").?.string);
-    try testing.expectEqual(@as(usize, 4), v0.object.get("harnesses").?.array.items.len);
+    try testing.expectEqualStrings("claude", v0.object.get("default_familiar").?.string);
+    try testing.expectEqual(@as(usize, 6), v0.object.get("harnesses").?.array.items.len);
 
     // 2. add preset copilot
     const add_cp = try harness.execute(a, io, &env, &.{ "add", "copilot" });
@@ -90,4 +91,46 @@ test "harness rejects bad subcommands, unknown presets without --cmd, and unenab
     try testing.expectEqual(@as(u8, 1), (try harness.execute(a, io, &env, &.{ "add", "unknown-bot" })).code);
     try testing.expectEqual(@as(u8, 1), (try harness.execute(a, io, &env, &.{ "default", "copilot" })).code);
     try testing.expectEqual(@as(u8, 1), (try harness.execute(a, io, &env, &.{ "remove", "copilot" })).code);
+}
+
+test "harness supports agy/proteus presets with default model/effort and default --familiar" {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    var env = Map.init(gpa);
+    defer env.deinit();
+    try env.put("PLEROMA_DATA", data);
+
+    const add_agy = try harness.execute(a, io, &env, &.{ "add", "agy", "--model", "gemini-4-neon-high" });
+    try testing.expectEqual(@as(u8, 0), add_agy.code);
+    const add_prot = try harness.execute(a, io, &env, &.{ "add", "proteus", "--model", "gemini-helium", "--effort", "high" });
+    try testing.expectEqual(@as(u8, 0), add_prot.code);
+    const def_arch = try harness.execute(a, io, &env, &.{ "default", "agy" });
+    try testing.expectEqual(@as(u8, 0), def_arch.code);
+    const def_fam = try harness.execute(a, io, &env, &.{ "default", "proteus", "--familiar" });
+    try testing.expectEqual(@as(u8, 0), def_fam.code);
+    try testing.expect(std.mem.find(u8, def_fam.stdout, "Default familiar set to 'proteus'") != null);
+    const def_aeon = try harness.execute(a, io, &env, &.{ "default", "agy", "--aeon" });
+    try testing.expectEqual(@as(u8, 0), def_aeon.code);
+    try testing.expect(std.mem.find(u8, def_aeon.stdout, "Default aeon set to 'agy'") != null);
+
+    const list_txt = try harness.execute(a, io, &env, &.{"list"});
+    try testing.expectEqual(@as(u8, 0), list_txt.code);
+    try testing.expect(std.mem.find(u8, list_txt.stdout, "Default agent: agy") != null);
+    try testing.expect(std.mem.find(u8, list_txt.stdout, "Default familiar: proteus") != null);
+    try testing.expect(std.mem.find(u8, list_txt.stdout, "Default aeon: agy") != null);
+    try testing.expect(std.mem.find(u8, list_txt.stdout, "gemini-helium") != null);
+    try testing.expect(std.mem.find(u8, list_txt.stdout, "effort=high") != null);
+
+    const cfg = try config.load(a, io, data);
+    try testing.expectEqualStrings("agy", cfg.default_agent.?);
+    try testing.expectEqualStrings("proteus", cfg.default_familiar.?);
+    try testing.expectEqualStrings("agy", cfg.default_aeon.?);
+    try testing.expectEqualStrings("gemini-4-neon-high", config.findHarness(cfg, "agy").?.default_model.?);
+    try testing.expectEqualStrings("gemini-helium", config.findHarness(cfg, "proteus").?.default_model.?);
+    try testing.expectEqualStrings("high", config.findHarness(cfg, "proteus").?.default_effort.?);
 }

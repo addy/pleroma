@@ -12,6 +12,7 @@ const billing_config = @import("../billing/config.zig");
 const billing_roles = @import("../billing/roles.zig");
 const approvals_config = @import("../approvals/config.zig");
 const approvals_roles = @import("../approvals/roles.zig");
+const config = @import("../config.zig");
 const log = @import("../log.zig");
 
 const Allocator = std.mem.Allocator;
@@ -65,16 +66,45 @@ pub fn writeAdaptersWith(arena: Allocator, io: std.Io, data: []const u8, shared:
     _ = try writeIfChanged(io, dir, "adapters/claude/familiar-api-settings.json", try configs.claudeApiSettings(arena, exe, shared, gate));
     _ = try writeIfChanged(io, dir, "adapters/claude/aeon-settings.json", try configs.claudeSettingsWith(arena, .aeon, exe, shared, &.{}, gate));
     _ = try writeIfChanged(io, dir, "adapters/claude/mcp.json", try configs.claudeMcp(arena, exe));
-    const api_on = billing_config.load(arena, io, rt.env(), data).enabled;
-    var archon: []const u8 = roles.archon;
-    if (api_on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", billing_roles.archon_lines });
-    if (approvals.on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", if (approvals.requests) approvals_roles.archon_approvals else approvals_roles.archon_gate_only });
+    _ = try writeIfChanged(io, dir, "adapters/proteus/mcp.json", try configs.proteusMcp(arena, exe));
+    _ = try writeIfChanged(io, dir, "adapters/agy/agent-settings.json", try configs.agyAgentSettings(arena));
+    _ = try writeIfChanged(io, dir, "adapters/agy/aeon-settings.json", try configs.agyAeonSettings(arena));
+    const archon = try renderArchonRole(arena, io, rt.env(), data, approvals);
+    const familiar = renderFamiliarRole(approvals);
     _ = try writeIfChanged(io, dir, "adapters/roles/archon.md", archon);
-    _ = try writeIfChanged(io, dir, "adapters/roles/familiar.md", if (!approvals.on) roles.familiar else if (approvals.requests) roles.familiar ++ approvals_roles.familiar_approvals else roles.familiar ++ approvals_roles.familiar_gate_only);
+    _ = try writeIfChanged(io, dir, "adapters/roles/familiar.md", familiar);
     for (roles.aeon_roles) |role| {
         const sub = try std.fmt.allocPrint(arena, "adapters/roles/aeon-{s}.md", .{role.id});
         _ = try writeIfChanged(io, dir, sub, role.text);
     }
+}
+
+/// Renders the Archon role Markdown (base + optional API billing, approvals, and configured harnesses).
+pub fn renderArchonRole(arena: Allocator, io: std.Io, env: *const std.process.Environ.Map, data: []const u8, approvals: approvals_config.Config) ![]const u8 {
+    const api_on = billing_config.load(arena, io, env, data).enabled;
+    var archon: []const u8 = roles.archon;
+    if (api_on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", billing_roles.archon_lines });
+    if (approvals.on) archon = try std.mem.concat(arena, u8, &.{ archon, "\n", if (approvals.requests) approvals_roles.archon_approvals else approvals_roles.archon_gate_only });
+    const cfg = config.loadBestEffort(arena, io, data);
+    const env_fam = env.get("PLEROMA_DEFAULT_FAMILIAR");
+    const has_custom_fam = (env_fam != null and env_fam.?.len > 0) or cfg.default_familiar != null or cfg.harnesses.len > 0;
+    if (has_custom_fam) {
+        const def_fam = config.resolveDefaultFamiliar(env, cfg);
+        var buf: std.ArrayList(u8) = .empty;
+        try buf.appendSlice(arena, archon);
+        try buf.print(arena, "\n## Configured harnesses\n- Default Familiar harness: `{s}` (omit `agent` in `pleroma_spawn` to use it; its configured model and effort apply automatically unless overridden).\n- Available harnesses: `claude`", .{def_fam});
+        for (cfg.harnesses) |h| {
+            try buf.print(arena, ", `{s}`", .{h.name});
+        }
+        try buf.appendSlice(arena, ".\n");
+        archon = buf.items;
+    }
+    return archon;
+}
+
+/// Renders the Familiar role Markdown (base + optional approvals lines).
+pub fn renderFamiliarRole(approvals: approvals_config.Config) []const u8 {
+    return if (!approvals.on) roles.familiar else if (approvals.requests) roles.familiar ++ approvals_roles.familiar_approvals else roles.familiar ++ approvals_roles.familiar_gate_only;
 }
 
 /// The approvals gate for Claude settings under data: null while approvals is off.

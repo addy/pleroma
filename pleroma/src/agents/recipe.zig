@@ -103,6 +103,18 @@ pub fn mcpPath(arena: Allocator, dirs: Dirs) Error![]const u8 {
     return join(arena, &.{ dirs.data, "adapters", "claude", "mcp.json" });
 }
 
+pub fn proteusMcpPath(arena: Allocator, dirs: Dirs) Error![]const u8 {
+    return join(arena, &.{ dirs.data, "adapters", "proteus", "mcp.json" });
+}
+
+pub fn agyAgentSettingsPath(arena: Allocator, dirs: Dirs) Error![]const u8 {
+    return join(arena, &.{ dirs.data, "adapters", "agy", "agent-settings.json" });
+}
+
+pub fn agyAeonSettingsPath(arena: Allocator, dirs: Dirs) Error![]const u8 {
+    return join(arena, &.{ dirs.data, "adapters", "agy", "aeon-settings.json" });
+}
+
 /// D\adapters\roles\archon.md, familiar.md, or aeon-<id>.md.
 pub fn rolePath(arena: Allocator, dirs: Dirs, a: Agent) Error![]const u8 {
     const file = switch (a.role) {
@@ -142,10 +154,19 @@ pub fn promptWith(arena: Allocator, dirs: Dirs, a: Agent, mode: model.LaunchMode
             break :blk std.fmt.allocPrint(arena, "Read your brief at {s} and start.", .{brief}) catch oom;
         },
         .familiar => std.fmt.allocPrint(arena, "Read your brief at {s} and start.", .{brief}) catch oom,
-        .aeon => if (a.review) |review|
-            std.fmt.allocPrint(arena, "Read your review at {s} and start.", .{review}) catch oom
-        else
-            std.fmt.allocPrint(arena, "Read your brief at {s} and start.", .{brief}) catch oom,
+        .aeon => blk: {
+            if (a.review) |review| {
+                const inline_role = if (a.kind == .custom)
+                    (if (opts.custom_harness) |spec| !config.usesPlaceholderForRole(spec, .aeon, mode, "{role_file}") else false)
+                else
+                    false;
+                if (inline_role) {
+                    break :blk std.fmt.allocPrint(arena, "Read your brief at {s} and your review at {s}, then start.", .{ brief, review }) catch oom;
+                }
+                break :blk std.fmt.allocPrint(arena, "Read your review at {s} and start.", .{review}) catch oom;
+            }
+            break :blk std.fmt.allocPrint(arena, "Read your brief at {s} and start.", .{brief}) catch oom;
+        },
     };
 }
 
@@ -188,7 +209,14 @@ pub fn agentCommandWith(arena: Allocator, exes: Exes, dirs: Dirs, a: Agent, mode
             const codex_p = try codexPath(arena, dirs, a);
             const role_p = try rolePath(arena, dirs, a);
             const mcp_p = try mcpPath(arena, dirs);
+            const proteus_mcp_p = try proteusMcpPath(arena, dirs);
+            const agy_agent_p = try agyAgentSettingsPath(arena, dirs);
+            const agy_aeon_p = try agyAeonSettingsPath(arena, dirs);
             const mcp_inline = configs.mcpInlineJson(arena, exes.pleroma) catch return error.OutOfMemory;
+            const custom_sid: ?[]const u8 = if (mode == .fresh)
+                a.session_id
+            else
+                a.session_id orelse (std.fmt.allocPrint(arena, "pleroma-{s}", .{a.id}) catch return error.OutOfMemory);
             return config.expandArgv(arena, spec, mode, .{
                 .prompt = text,
                 .brief = brief_p,
@@ -196,12 +224,19 @@ pub fn agentCommandWith(arena: Allocator, exes: Exes, dirs: Dirs, a: Agent, mode
                 .shared = dirs.shared,
                 .role_file = role_p,
                 .mcp_config = mcp_p,
+                .proteus_mcp_config = proteus_mcp_p,
+                .agy_agent_settings = agy_agent_p,
+                .agy_aeon_settings = agy_aeon_p,
                 .mcp_json = mcp_inline,
                 .pleroma = exes.pleroma,
                 .cwd = a.cwd,
                 .name = a.name,
                 .id = a.id,
+                .role = a.role,
+                .author_dir = a.author_dir,
                 .model = a.model,
+                .effort = if (a.effort) |e| @tagName(e) else null,
+                .session_id = custom_sid,
             });
         },
     }

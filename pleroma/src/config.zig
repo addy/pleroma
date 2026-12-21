@@ -26,8 +26,12 @@ pub const HarnessSpec = struct {
     name: []const u8,
     command: []const []const u8,
     @"resume": ?[]const []const u8 = null,
+    aeon_command: ?[]const []const u8 = null,
     model_flag: ?[]const u8 = null,
+    effort_flag: ?[]const u8 = null,
     add_dir_flag: ?[]const u8 = null,
+    default_model: ?[]const u8 = null,
+    default_effort: ?[]const u8 = null,
     glyph: ?[]const u8 = null,
     description: ?[]const u8 = null,
     preset: ?[]const u8 = null,
@@ -61,6 +65,8 @@ pub const ExtraField = struct {
 
 pub const Config = struct {
     default_agent: ?[]const u8 = null,
+    default_familiar: ?[]const u8 = null,
+    default_aeon: ?[]const u8 = null,
     archon_skill: ?[]const u8 = null,
     rex: ?[]const u8 = null,
     claude: ?[]const u8 = null,
@@ -75,7 +81,10 @@ pub const AddOptions = struct {
     cmd: ?[]const u8 = null,
     resume_cmd: ?[]const u8 = null,
     model_flag: ?[]const u8 = null,
+    effort_flag: ?[]const u8 = null,
     add_dir_flag: ?[]const u8 = null,
+    default_model: ?[]const u8 = null,
+    default_effort: ?[]const u8 = null,
     glyph: ?[]const u8 = null,
     description: ?[]const u8 = null,
 };
@@ -87,16 +96,45 @@ pub const ExpandVars = struct {
     shared: []const u8,
     role_file: []const u8,
     mcp_config: []const u8,
+    proteus_mcp_config: []const u8 = "",
+    agy_agent_settings: []const u8 = "",
+    agy_aeon_settings: []const u8 = "",
     mcp_json: []const u8,
     pleroma: []const u8,
     cwd: []const u8,
     name: []const u8,
     id: []const u8,
+    role: model.Role = .familiar,
+    author_dir: ?[]const u8 = null,
     model: ?[]const u8 = null,
+    effort: ?[]const u8 = null,
+    session_id: ?[]const u8 = null,
 };
 
 /// Built-in 1-liner harness presets.
 pub const presets = [_]HarnessSpec{
+    .{
+        .name = "agy",
+        .command = &.{ "agy", "--no-server", "--mode", "auto", "--settings", "{agy_agent_settings}", "--add-dir", "{shared}", "-i", "{prompt}" },
+        .@"resume" = &.{ "agy", "--no-server", "--mode", "auto", "--settings", "{agy_agent_settings}", "--add-dir", "{shared}", "-c", "-i", "{prompt}" },
+        .aeon_command = &.{ "agy", "--no-server", "--mode", "auto", "--sandbox", "--settings", "{agy_aeon_settings}", "--add-dir", "{shared}", "--add-dir", "{author_dir}", "-i", "{prompt}" },
+        .model_flag = "--model",
+        .effort_flag = "--effort",
+        .add_dir_flag = "--add-dir",
+        .glyph = "✦",
+        .description = "Google Antigravity CLI (embedded server + auto mode)",
+        .preset = "agy",
+    },
+    .{
+        .name = "proteus",
+        .command = &.{ "proteus", "--yolo", "--mcp-config", "{proteus_mcp_config}", "--append-system-prompt-file", "{role_file}", "--session-id", "{session_id}", "-i", "{prompt}" },
+        .@"resume" = &.{ "proteus", "--yolo", "--mcp-config", "{proteus_mcp_config}", "--append-system-prompt-file", "{role_file}", "--session-id", "{session_id}", "-i", "{prompt}" },
+        .model_flag = "--model",
+        .effort_flag = "--effort",
+        .glyph = "❖",
+        .description = "Proteus CLI (direct MCP, role prompt, yolo mode)",
+        .preset = "proteus",
+    },
     .{
         .name = "copilot",
         .command = &.{ "copilot", "--allow-all-tools", "--additional-mcp-config", "{mcp_json}", "--add-dir", "{shared}", "-i", "{prompt}" },
@@ -161,6 +199,18 @@ pub fn resolveArchonSkill(env: *const Map, cfg: Config) []const u8 {
 pub fn resolveDefaultAgent(env: *const Map, cfg: Config) []const u8 {
     if (nonEmpty(env, "PLEROMA_DEFAULT_AGENT")) |s| return s;
     if (cfg.default_agent) |s| if (s.len > 0) return s;
+    return "claude";
+}
+
+pub fn resolveDefaultFamiliar(env: *const Map, cfg: Config) []const u8 {
+    if (nonEmpty(env, "PLEROMA_DEFAULT_FAMILIAR")) |s| return s;
+    if (cfg.default_familiar) |s| if (s.len > 0) return s;
+    return "claude";
+}
+
+pub fn resolveDefaultAeon(env: *const Map, cfg: Config) []const u8 {
+    if (nonEmpty(env, "PLEROMA_DEFAULT_AEON")) |s| return s;
+    if (cfg.default_aeon) |s| if (s.len > 0) return s;
     return "claude";
 }
 
@@ -241,6 +291,10 @@ pub fn parse(arena: Allocator, bytes: []const u8) ParseError!Config {
         const val = kv.value_ptr.*;
         if (std.mem.eql(u8, key, "default_agent")) {
             cfg.default_agent = try optNonEmptyStr(arena, val);
+        } else if (std.mem.eql(u8, key, "default_familiar")) {
+            cfg.default_familiar = try optNonEmptyStr(arena, val);
+        } else if (std.mem.eql(u8, key, "default_aeon")) {
+            cfg.default_aeon = try optNonEmptyStr(arena, val);
         } else if (std.mem.eql(u8, key, "archon_skill")) {
             cfg.archon_skill = try optNonEmptyStr(arena, val);
         } else if (std.mem.eql(u8, key, "rex")) {
@@ -348,8 +402,19 @@ fn parseHarnesses(arena: Allocator, obj: std.json.ObjectMap) ParseError![]const 
                         spec.@"resume" = if (rargv.len == 0) null else rargv;
                     }
                 }
+                if (o.get("aeon_command")) |av| {
+                    if (av == .null) {
+                        spec.aeon_command = null;
+                    } else {
+                        const aargv = try parseArgvValue(arena, av);
+                        spec.aeon_command = if (aargv.len == 0) null else aargv;
+                    }
+                }
                 if (o.get("model_flag")) |v| spec.model_flag = try optNonEmptyStr(arena, v);
+                if (o.get("effort_flag")) |v| spec.effort_flag = try optNonEmptyStr(arena, v);
                 if (o.get("add_dir_flag")) |v| spec.add_dir_flag = try optNonEmptyStr(arena, v);
+                if (o.get("default_model")) |v| spec.default_model = try optNonEmptyStr(arena, v);
+                if (o.get("default_effort")) |v| spec.default_effort = try optNonEmptyStr(arena, v);
                 if (o.get("glyph")) |v| spec.glyph = try optNonEmptyStr(arena, v);
                 if (o.get("description")) |v| spec.description = try optNonEmptyStr(arena, v);
                 try list.append(arena, spec);
@@ -500,6 +565,14 @@ pub fn formatJson(arena: Allocator, cfg: Config) ![]const u8 {
         try s.objectField("default_agent");
         try s.write(v);
     };
+    if (cfg.default_familiar) |v| if (v.len > 0) {
+        try s.objectField("default_familiar");
+        try s.write(v);
+    };
+    if (cfg.default_aeon) |v| if (v.len > 0) {
+        try s.objectField("default_aeon");
+        try s.write(v);
+    };
     if (cfg.archon_skill) |v| if (v.len > 0) {
         try s.objectField("archon_skill");
         try s.write(v);
@@ -520,6 +593,52 @@ pub fn formatJson(arena: Allocator, cfg: Config) ![]const u8 {
             if (isUnmodifiedPreset(h)) |pname| {
                 const short = try std.fmt.allocPrint(arena, "preset:{s}", .{pname});
                 try s.write(short);
+            } else if (h.preset != null and findPreset(h.preset.?) != null) {
+                const base = findPreset(h.preset.?).?;
+                try s.beginObject();
+                try s.objectField("preset");
+                try s.write(base.name);
+                if (!eqlArgv(h.command, base.command)) {
+                    try s.objectField("command");
+                    try s.write(h.command);
+                }
+                if (!eqlOptArgv(h.@"resume", base.@"resume")) {
+                    try s.objectField("resume");
+                    try s.write(h.@"resume");
+                }
+                if (!eqlOptArgv(h.aeon_command, base.aeon_command)) {
+                    try s.objectField("aeon_command");
+                    try s.write(h.aeon_command);
+                }
+                if (!eqlOptStr(h.model_flag, base.model_flag)) {
+                    try s.objectField("model_flag");
+                    try s.write(h.model_flag);
+                }
+                if (!eqlOptStr(h.effort_flag, base.effort_flag)) {
+                    try s.objectField("effort_flag");
+                    try s.write(h.effort_flag);
+                }
+                if (!eqlOptStr(h.add_dir_flag, base.add_dir_flag)) {
+                    try s.objectField("add_dir_flag");
+                    try s.write(h.add_dir_flag);
+                }
+                if (!eqlOptStr(h.default_model, base.default_model)) {
+                    try s.objectField("default_model");
+                    try s.write(h.default_model);
+                }
+                if (!eqlOptStr(h.default_effort, base.default_effort)) {
+                    try s.objectField("default_effort");
+                    try s.write(h.default_effort);
+                }
+                if (!eqlOptStr(h.glyph, base.glyph)) {
+                    try s.objectField("glyph");
+                    try s.write(h.glyph);
+                }
+                if (!eqlOptStr(h.description, base.description)) {
+                    try s.objectField("description");
+                    try s.write(h.description);
+                }
+                try s.endObject();
             } else {
                 try s.beginObject();
                 try s.objectField("command");
@@ -528,12 +647,28 @@ pub fn formatJson(arena: Allocator, cfg: Config) ![]const u8 {
                     try s.objectField("resume");
                     try s.write(r);
                 }
+                if (h.aeon_command) |ac| {
+                    try s.objectField("aeon_command");
+                    try s.write(ac);
+                }
                 if (h.model_flag) |v| {
                     try s.objectField("model_flag");
                     try s.write(v);
                 }
+                if (h.effort_flag) |v| {
+                    try s.objectField("effort_flag");
+                    try s.write(v);
+                }
                 if (h.add_dir_flag) |v| {
                     try s.objectField("add_dir_flag");
+                    try s.write(v);
+                }
+                if (h.default_model) |v| {
+                    try s.objectField("default_model");
+                    try s.write(v);
+                }
+                if (h.default_effort) |v| {
+                    try s.objectField("default_effort");
                     try s.write(v);
                 }
                 if (h.glyph) |v| {
@@ -611,8 +746,12 @@ fn isUnmodifiedPreset(h: HarnessSpec) ?[]const u8 {
     const p = findPreset(pname) orelse return null;
     if (!eqlArgv(h.command, p.command)) return null;
     if (!eqlOptArgv(h.@"resume", p.@"resume")) return null;
+    if (!eqlOptArgv(h.aeon_command, p.aeon_command)) return null;
     if (!eqlOptStr(h.model_flag, p.model_flag)) return null;
+    if (!eqlOptStr(h.effort_flag, p.effort_flag)) return null;
     if (!eqlOptStr(h.add_dir_flag, p.add_dir_flag)) return null;
+    if (!eqlOptStr(h.default_model, p.default_model)) return null;
+    if (!eqlOptStr(h.default_effort, p.default_effort)) return null;
     if (!eqlOptStr(h.glyph, p.glyph)) return null;
     if (!eqlOptStr(h.description, p.description)) return null;
     return pname;
@@ -677,8 +816,17 @@ pub fn addPresetOrCustom(arena: Allocator, cfg: *Config, opts: AddOptions) Mutat
     if (opts.model_flag) |v| if (v.len > 0) {
         spec.model_flag = try arena.dupe(u8, v);
     };
+    if (opts.effort_flag) |v| if (v.len > 0) {
+        spec.effort_flag = try arena.dupe(u8, v);
+    };
     if (opts.add_dir_flag) |v| if (v.len > 0) {
         spec.add_dir_flag = try arena.dupe(u8, v);
+    };
+    if (opts.default_model) |v| if (v.len > 0) {
+        spec.default_model = try arena.dupe(u8, v);
+    };
+    if (opts.default_effort) |v| if (v.len > 0) {
+        spec.default_effort = try arena.dupe(u8, v);
     };
     if (opts.glyph) |v| if (v.len > 0) {
         spec.glyph = try arena.dupe(u8, v);
@@ -719,6 +867,12 @@ pub fn removeHarness(arena: Allocator, cfg: *Config, name: []const u8) MutateErr
         if (cfg.default_agent) |d| {
             if (std.mem.eql(u8, d, name)) cfg.default_agent = null;
         }
+        if (cfg.default_familiar) |d| {
+            if (std.mem.eql(u8, d, name)) cfg.default_familiar = null;
+        }
+        if (cfg.default_aeon) |d| {
+            if (std.mem.eql(u8, d, name)) cfg.default_aeon = null;
+        }
     }
     return removed;
 }
@@ -727,6 +881,18 @@ pub fn removeHarness(arena: Allocator, cfg: *Config, name: []const u8) MutateErr
 pub fn setDefaultAgent(arena: Allocator, cfg: *Config, name: []const u8) MutateError!void {
     if (!isBuiltin(name) and findHarness(cfg.*, name) == null) return error.UnknownHarness;
     cfg.default_agent = try arena.dupe(u8, name);
+}
+
+/// Sets `default_familiar` to `"claude"` or any currently enabled harness.
+pub fn setDefaultFamiliar(arena: Allocator, cfg: *Config, name: []const u8) MutateError!void {
+    if (!isBuiltin(name) and findHarness(cfg.*, name) == null) return error.UnknownHarness;
+    cfg.default_familiar = try arena.dupe(u8, name);
+}
+
+/// Sets `default_aeon` to `"claude"` or any currently enabled harness.
+pub fn setDefaultAeon(arena: Allocator, cfg: *Config, name: []const u8) MutateError!void {
+    if (!isBuiltin(name) and findHarness(cfg.*, name) == null) return error.UnknownHarness;
+    cfg.default_aeon = try arena.dupe(u8, name);
 }
 
 // ---- tokenizer & placeholder expansion ---------------------------------------
@@ -780,33 +946,59 @@ pub fn splitCmdLine(arena: Allocator, raw: []const u8) error{ UnclosedQuote, Out
 
 /// Returns true when the template chosen for `mode` contains `placeholder` (e.g. `"{role_file}"`).
 pub fn usesPlaceholder(spec: HarnessSpec, mode: model.LaunchMode, placeholder: []const u8) bool {
-    const tmpl = if (mode == .@"resume") (spec.@"resume" orelse spec.command) else spec.command;
+    return usesPlaceholderForRole(spec, .familiar, mode, placeholder);
+}
+
+/// Returns true when the template chosen for `role` and `mode` contains `placeholder`.
+pub fn usesPlaceholderForRole(spec: HarnessSpec, role: model.Role, mode: model.LaunchMode, placeholder: []const u8) bool {
+    const tmpl = templateFor(spec, role, mode);
     for (tmpl) |arg| {
         if (std.mem.find(u8, arg, placeholder) != null) return true;
     }
     return false;
 }
 
+fn templateFor(spec: HarnessSpec, role: model.Role, mode: model.LaunchMode) []const []const u8 {
+    if (role == .aeon) {
+        if (spec.aeon_command) |ac| return ac;
+    }
+    return if (mode == .@"resume") (spec.@"resume" orelse spec.command) else spec.command;
+}
+
 /// Expands a harness command template into exact argv elements (no shell evaluation).
 /// Replaces `{prompt}`, `{brief}`, `{codex}`, `{shared}`, `{role_file}`, `{mcp_config}`,
-/// `{mcp_json}`, `{pleroma}`, `{cwd}`, `{name}`, `{id}`, `{model}`.
-/// If `vars.model` is null and the template has a flag followed by `"{model}"` (e.g. `--model {model}`),
+/// `{proteus_mcp_config}`, `{agy_aeon_settings}`, `{mcp_json}`, `{pleroma}`, `{cwd}`, `{name}`,
+/// `{id}`, `{author_dir}`, `{model}`, `{effort}`, `{session_id}`.
+/// Effective model / effort fall back to `spec.default_model` / `spec.default_effort`.
+/// If an optional value (`model`, `effort`, `session_id`, `author_dir`) is null/empty and the
+/// template has a flag followed by its placeholder (e.g. `--model {model}`, `--add-dir {author_dir}`),
 /// both elements are omitted cleanly.
-/// If `vars.model` is non-empty and `{model}` wasn't expanded in the template and `spec.model_flag` is set,
-/// appends `[model_flag, model]`.
-/// If `spec.add_dir_flag` is set and `{shared}` wasn't expanded in the template,
-/// appends `[add_dir_flag, vars.shared]`.
+/// If effective model / effort is non-empty and its placeholder wasn't expanded in the template,
+/// appends `[model_flag, model]` / `[effort_flag, effort]`.
+/// If `spec.add_dir_flag` is set and `{shared}` (or `{author_dir}` when non-empty) wasn't expanded
+/// in the template, appends `[add_dir_flag, ...]`.
 pub fn expandArgv(arena: Allocator, spec: HarnessSpec, mode: model.LaunchMode, vars: ExpandVars) error{OutOfMemory}![]const []const u8 {
-    const tmpl = if (mode == .@"resume") (spec.@"resume" orelse spec.command) else spec.command;
+    const tmpl = templateFor(spec, vars.role, mode);
+    var eff_vars = vars;
+    if (eff_vars.model == null or eff_vars.model.?.len == 0) eff_vars.model = spec.default_model;
+    if (eff_vars.effort == null or eff_vars.effort.?.len == 0) eff_vars.effort = spec.default_effort;
+
     var out: std.ArrayList([]const u8) = .empty;
     var used_model = false;
+    var used_effort = false;
     var used_shared = false;
+    var used_author_dir = false;
+
+    const no_model = eff_vars.model == null or eff_vars.model.?.len == 0;
+    const no_effort = eff_vars.effort == null or eff_vars.effort.?.len == 0;
+    const no_session = eff_vars.session_id == null or eff_vars.session_id.?.len == 0;
+    const no_author = eff_vars.author_dir == null or eff_vars.author_dir.?.len == 0;
 
     var i: usize = 0;
     while (i < tmpl.len) : (i += 1) {
         const arg = tmpl[i];
-        // Handle optional "--model {model}" pair when no model was supplied.
-        if (vars.model == null or vars.model.?.len == 0) {
+        // Handle optional "--flag {placeholder}" pairs when the value is absent.
+        if (no_model) {
             if (i + 1 < tmpl.len and std.mem.eql(u8, tmpl[i + 1], "{model}") and std.mem.startsWith(u8, arg, "-")) {
                 used_model = true;
                 i += 1;
@@ -817,11 +1009,42 @@ pub fn expandArgv(arena: Allocator, spec: HarnessSpec, mode: model.LaunchMode, v
                 continue;
             }
         }
-        const expanded = try expandOne(arena, arg, vars, &used_model, &used_shared);
+        if (no_effort) {
+            if (i + 1 < tmpl.len and std.mem.eql(u8, tmpl[i + 1], "{effort}") and std.mem.startsWith(u8, arg, "-")) {
+                used_effort = true;
+                i += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "{effort}")) {
+                used_effort = true;
+                continue;
+            }
+        }
+        if (no_session) {
+            if (i + 1 < tmpl.len and std.mem.eql(u8, tmpl[i + 1], "{session_id}") and std.mem.startsWith(u8, arg, "-")) {
+                i += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "{session_id}")) {
+                continue;
+            }
+        }
+        if (no_author) {
+            if (i + 1 < tmpl.len and std.mem.eql(u8, tmpl[i + 1], "{author_dir}") and std.mem.startsWith(u8, arg, "-")) {
+                used_author_dir = true;
+                i += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "{author_dir}")) {
+                used_author_dir = true;
+                continue;
+            }
+        }
+        const expanded = try expandOne(arena, arg, eff_vars, &used_model, &used_effort, &used_shared, &used_author_dir);
         try out.append(arena, expanded);
     }
 
-    if (vars.model) |m| {
+    if (eff_vars.model) |m| {
         if (m.len > 0 and !used_model) {
             if (spec.model_flag) |flag| {
                 if (flag.len > 0) {
@@ -831,11 +1054,33 @@ pub fn expandArgv(arena: Allocator, spec: HarnessSpec, mode: model.LaunchMode, v
             }
         }
     }
+    if (eff_vars.effort) |e| {
+        if (e.len > 0 and !used_effort) {
+            if (spec.effort_flag) |flag| {
+                if (flag.len > 0) {
+                    try out.append(arena, try arena.dupe(u8, flag));
+                    try out.append(arena, try arena.dupe(u8, e));
+                }
+            }
+        }
+    }
     if (!used_shared) {
         if (spec.add_dir_flag) |flag| {
-            if (flag.len > 0 and vars.shared.len > 0) {
+            if (flag.len > 0 and eff_vars.shared.len > 0) {
                 try out.append(arena, try arena.dupe(u8, flag));
-                try out.append(arena, try arena.dupe(u8, vars.shared));
+                try out.append(arena, try arena.dupe(u8, eff_vars.shared));
+            }
+        }
+    }
+    if (!used_author_dir) {
+        if (eff_vars.author_dir) |ad| {
+            if (ad.len > 0) {
+                if (spec.add_dir_flag) |flag| {
+                    if (flag.len > 0) {
+                        try out.append(arena, try arena.dupe(u8, flag));
+                        try out.append(arena, try arena.dupe(u8, ad));
+                    }
+                }
             }
         }
     }
@@ -843,20 +1088,26 @@ pub fn expandArgv(arena: Allocator, spec: HarnessSpec, mode: model.LaunchMode, v
     return out.items;
 }
 
-fn expandOne(arena: Allocator, arg: []const u8, vars: ExpandVars, used_model: *bool, used_shared: *bool) error{OutOfMemory}![]const u8 {
-    const replacements = [_]struct { key: []const u8, val: []const u8, is_model: bool = false, is_shared: bool = false }{
+fn expandOne(arena: Allocator, arg: []const u8, vars: ExpandVars, used_model: *bool, used_effort: *bool, used_shared: *bool, used_author_dir: *bool) error{OutOfMemory}![]const u8 {
+    const replacements = [_]struct { key: []const u8, val: []const u8, is_model: bool = false, is_effort: bool = false, is_shared: bool = false, is_author: bool = false }{
         .{ .key = "{prompt}", .val = vars.prompt },
         .{ .key = "{brief}", .val = vars.brief },
         .{ .key = "{codex}", .val = vars.codex },
         .{ .key = "{shared}", .val = vars.shared, .is_shared = true },
         .{ .key = "{role_file}", .val = vars.role_file },
         .{ .key = "{mcp_config}", .val = vars.mcp_config },
+        .{ .key = "{proteus_mcp_config}", .val = if (vars.proteus_mcp_config.len > 0) vars.proteus_mcp_config else vars.mcp_config },
+        .{ .key = "{agy_agent_settings}", .val = vars.agy_agent_settings },
+        .{ .key = "{agy_aeon_settings}", .val = vars.agy_aeon_settings },
         .{ .key = "{mcp_json}", .val = vars.mcp_json },
         .{ .key = "{pleroma}", .val = vars.pleroma },
         .{ .key = "{cwd}", .val = vars.cwd },
         .{ .key = "{name}", .val = vars.name },
         .{ .key = "{id}", .val = vars.id },
+        .{ .key = "{author_dir}", .val = vars.author_dir orelse "", .is_author = true },
         .{ .key = "{model}", .val = vars.model orelse "", .is_model = true },
+        .{ .key = "{effort}", .val = vars.effort orelse "", .is_effort = true },
+        .{ .key = "{session_id}", .val = vars.session_id orelse "" },
     };
 
     var out: std.ArrayList(u8) = .empty;
@@ -868,7 +1119,9 @@ fn expandOne(arena: Allocator, arg: []const u8, vars: ExpandVars, used_model: *b
                 if (std.mem.startsWith(u8, arg[i..], r.key)) {
                     try out.appendSlice(arena, r.val);
                     if (r.is_model) used_model.* = true;
+                    if (r.is_effort) used_effort.* = true;
                     if (r.is_shared) used_shared.* = true;
+                    if (r.is_author) used_author_dir.* = true;
                     i += r.key.len;
                     matched = true;
                     break;
@@ -984,16 +1237,20 @@ pub const HarnessInfo = struct {
     glyph: []const u8,
     description: []const u8,
     command: []const []const u8,
+    default_model: ?[]const u8 = null,
+    default_effort: ?[]const u8 = null,
 };
 
 pub const HarnessesView = struct {
     ok: bool = true,
     default_agent: []const u8,
+    default_familiar: []const u8,
+    default_aeon: []const u8,
     harnesses: []const HarnessInfo,
 };
 
 /// Builds the canonical harnesses list shared by `GET/POST /v1/harnesses` and `pleroma harness list`:
-/// `claude`, the 3 built-in presets (`copilot`, `codex`, `opencode`),
+/// `claude`, the built-in presets (`agy`, `proteus`, `copilot`, `codex`, `opencode`),
 /// plus any user-added custom harnesses.
 pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Config) !HarnessesView {
     var list: std.ArrayList(HarnessInfo) = .empty;
@@ -1024,6 +1281,8 @@ pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Co
             .glyph = spec.glyph orelse p.glyph orelse default_custom_glyph,
             .description = spec.description orelse p.description orelse "",
             .command = spec.command,
+            .default_model = spec.default_model,
+            .default_effort = spec.default_effort,
         });
     }
 
@@ -1039,12 +1298,16 @@ pub fn buildHarnessesView(arena: Allocator, io: std.Io, env: *const Map, cfg: Co
             .glyph = h.glyph orelse default_custom_glyph,
             .description = h.description orelse "",
             .command = h.command,
+            .default_model = h.default_model,
+            .default_effort = h.default_effort,
         });
     }
 
     return .{
         .ok = true,
         .default_agent = resolveDefaultAgent(env, cfg),
+        .default_familiar = resolveDefaultFamiliar(env, cfg),
+        .default_aeon = resolveDefaultAeon(env, cfg),
         .harnesses = list.items,
     };
 }

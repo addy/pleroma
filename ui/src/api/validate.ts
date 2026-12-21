@@ -96,10 +96,14 @@ function archon(x: unknown, p: string): Archon {
 }
 function aeon(x: unknown, p: string): Aeon {
   const o = obj(x, p);
+  const harness = o["harness"] === undefined ? undefined : strOrNull(o, "harness", p);
+  const glyph = o["glyph"] === undefined ? undefined : strOrNull(o, "glyph", p);
   return {
     ...(o["reviewing"] === undefined ? {} : { reviewing: strOrNull(o, "reviewing", p) }),
     ...(o["round"] === undefined ? {} : { round: numOrNull(o, "round", p) }),
     ...(o["queued"] === undefined ? {} : { queued: num(o, "queued", p) }),
+    ...(harness !== undefined ? { harness } : {}),
+    ...(glyph !== undefined ? { glyph } : {}),
     id: str(o, "id", p), name: str(o, "name", p), job: str(o, "job", p), kind: str(o, "kind", p), state: str(o, "state", p),
     state_since_ms: num(o, "state_since_ms", p), rex_session: strOrNull(o, "rex_session", p), rex_window: strOrNull(o, "rex_window", p),
   };
@@ -133,12 +137,18 @@ function ask(x: unknown, p: string): Ask {
   };
 }
 
+function abraxasStatus(x: unknown, p: string) {
+  const o = obj(x, p);
+  return { enabled: bool(o, "enabled", p), unread: num(o, "unread", p) };
+}
+
 export function parseStateView(x: unknown): StateView {
   const o = obj(x, "");
   return {
     seq: num(o, "seq", ""), archons: arr(o, "archons", "", archon), asks: arr(o, "asks", "", ask),
     aeons: o["aeons"] === undefined ? [] : arr(o, "aeons", "", aeon),
     ...(o["api"] === undefined ? {} : { api: apiTally(o["api"], "api") }),
+    ...(o["abraxas"] === undefined ? {} : { abraxas: abraxasStatus(o["abraxas"], "abraxas") }),
     ...(o["requests"] === undefined ? {} : { requests: arr(o, "requests", "", request) }),
   };
 }
@@ -160,6 +170,8 @@ export function parseCommandReply(x: unknown): CommandReply {
 
 function harnessInfo(x: unknown, p: string): HarnessInfo {
   const o = obj(x, p);
+  const default_model = o["default_model"] === undefined ? undefined : strOrNull(o, "default_model", p);
+  const default_effort = o["default_effort"] === undefined ? undefined : strOrNull(o, "default_effort", p);
   return {
     name: str(o, "name", p),
     builtin: bool(o, "builtin", p),
@@ -172,6 +184,8 @@ function harnessInfo(x: unknown, p: string): HarnessInfo {
       if (typeof c !== "string") throw new ReplyError(cp, "expected a string");
       return c;
     }),
+    ...(default_model !== undefined ? { default_model } : {}),
+    ...(default_effort !== undefined ? { default_effort } : {}),
   };
 }
 
@@ -179,6 +193,8 @@ export function parseHarnessesView(x: unknown): HarnessesView {
   const o = obj(x, "");
   return {
     default_agent: str(o, "default_agent", ""),
+    ...(o["default_familiar"] === undefined ? {} : { default_familiar: str(o, "default_familiar", "") }),
+    ...(o["default_aeon"] === undefined ? {} : { default_aeon: str(o, "default_aeon", "") }),
     harnesses: arr(o, "harnesses", "", harnessInfo),
   };
 }

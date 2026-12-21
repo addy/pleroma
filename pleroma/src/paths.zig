@@ -122,12 +122,15 @@ pub fn rexPathWith(arena: Allocator, io: std.Io, env: *const Map, override: ?[]c
 }
 
 /// Resolves the Rex events server binary from `rex_path`.
-/// Windows: `<dirname(rex_path)>\bin\rex-server.exe`.
+/// Windows: checks sibling `<dirname(rex_path)>\rex-server.exe` first (Rex 1.1+ puts both
+/// `rex.exe` and `rex-server.exe` in `bin\`), else `<dirname(rex_path)>\bin\rex-server.exe`.
 /// macOS/POSIX: checks sibling `rex-server` or `bin/rex-server` beside `rex_path`,
 /// else falls back directly to `rex_path`.
 pub fn rexServerPathFor(arena: Allocator, io: std.Io, rex_path: []const u8) ![]const u8 {
     const dir = std.fs.path.dirname(rex_path) orelse "";
     if (platform.is_windows) {
+        const sibling = try std.fs.path.join(arena, &.{ dir, "rex-server.exe" });
+        if (isExecutableFile(io, sibling)) return sibling;
         return std.fs.path.join(arena, &.{ dir, "bin", "rex-server.exe" });
     } else {
         const sibling = try std.fs.path.join(arena, &.{ dir, "rex-server" });

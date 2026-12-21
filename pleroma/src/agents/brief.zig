@@ -82,10 +82,20 @@ pub const AeonReview = struct { path: []const u8, label: []const u8 };
 
 /// kind: the Aeon's entry in model.aeons. codex_tail as for archonBrief. review: the review he is on, if any.
 pub fn aeonBrief(arena: Allocator, kind: model.AeonKind, cwd: []const u8, codex_path: []const u8, codex_tail: []const u8, review: ?AeonReview) ![]const u8 {
+    return aeonBriefWithRole(arena, kind, cwd, codex_path, codex_tail, review, null);
+}
+
+/// Like `aeonBrief`, optionally embedding an inline role block for custom harnesses
+/// that don't load `{role_file}` via a system-prompt flag.
+pub fn aeonBriefWithRole(arena: Allocator, kind: model.AeonKind, cwd: []const u8, codex_path: []const u8, codex_tail: []const u8, review: ?AeonReview, inline_role: ?[]const u8) ![]const u8 {
     const work = if (review) |rv|
         try std.fmt.allocPrint(arena, "**Your review:** {s} ({s}). Read it and start.", .{ rv.path, rv.label })
     else
         "No review is waiting. Read your Codex, then end your turn. Pleroma starts you again when there is work.";
+    const role_block = if (inline_role) |r|
+        (if (r.len > 0) try std.fmt.allocPrint(arena, "{s}\n\n**Tools:** Call Pleroma through its MCP tools (`pleroma_whoami`, `pleroma_codex_show`, `pleroma_codex_add`, `pleroma_verdict`).\n\n", .{std.mem.trimEnd(u8, r, "\r\n")}) else "")
+    else
+        "";
     return std.fmt.allocPrint(arena,
         \\# Brief: Aeon {s}
         \\
@@ -95,10 +105,10 @@ pub fn aeonBrief(arena: Allocator, kind: model.AeonKind, cwd: []const u8, codex_
         \\
         \\**Your Codex:** {s}
         \\
-        \\{s}
+        \\{s}{s}
         \\
         \\## Your Codex so far
         \\
         \\{s}
-    , .{ kind.name, kind.job, cwd, codex_path, work, tailText(codex_tail) });
+    , .{ kind.name, kind.job, cwd, codex_path, role_block, work, tailText(codex_tail) });
 }

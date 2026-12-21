@@ -514,7 +514,8 @@ test "GET/POST /v1/harnesses, custom harness summon/spawn, and /v1/state glyph" 
     const v0 = try f.json(get0.body);
     try testing.expectEqual(true, v0.object.get("ok").?.bool);
     try testing.expectEqualStrings("claude", v0.object.get("default_agent").?.string);
-    try testing.expectEqual(@as(usize, 4), v0.object.get("harnesses").?.array.items.len);
+    try testing.expectEqualStrings("claude", v0.object.get("default_familiar").?.string);
+    try testing.expectEqual(@as(usize, 6), v0.object.get("harnesses").?.array.items.len);
 
     // POST /v1/harnesses add preset copilot
     const add_cp = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"add\",\"name\":\"copilot\"}");
@@ -522,18 +523,42 @@ test "GET/POST /v1/harnesses, custom harness summon/spawn, and /v1/state glyph" 
     const add_custom = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"add\",\"name\":\"mybot\",\"cmd\":\"mybot -i {prompt}\",\"glyph\":\"⚡\",\"description\":\"My bot\"}");
     try testing.expectEqual(@as(u16, 200), add_custom.status);
     const v_cust = try f.json(add_custom.body);
-    try testing.expectEqual(@as(usize, 5), v_cust.object.get("harnesses").?.array.items.len);
+    try testing.expectEqual(@as(usize, 7), v_cust.object.get("harnesses").?.array.items.len);
 
-    // POST /v1/harnesses default
+    // POST /v1/harnesses default & default_familiar
     const set_def = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"default\",\"name\":\"mybot\"}");
     try testing.expectEqual(@as(u16, 200), set_def.status);
     try testing.expectEqualStrings("mybot", (try f.json(set_def.body)).object.get("default_agent").?.string);
+    const set_fam = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"default_familiar\",\"name\":\"copilot\"}");
+    try testing.expectEqual(@as(u16, 200), set_fam.status);
+    try testing.expectEqualStrings("copilot", (try f.json(set_fam.body)).object.get("default_familiar").?.string);
+    const set_aeon = try f.srv.user(f.a(), .POST, "/v1/harnesses", "{\"action\":\"default_aeon\",\"name\":\"copilot\"}");
+    try testing.expectEqual(@as(u16, 200), set_aeon.status);
+    try testing.expectEqualStrings("copilot", (try f.json(set_aeon.body)).object.get("default_aeon").?.string);
 
     // Summon Archon using custom harness slug directly in `agent`
     const s = try f.command(&f.srv.admin_token, null, "{\"summon\":{\"name\":\"Sabaoth\",\"goal\":\"test\",\"cwd\":\"C:\\\\w\",\"agent\":\"mybot\"}}");
     try testing.expectEqual(@as(u16, 200), s.status);
     try testing.expectEqual(model.AgentKind.custom, f.srv.st.get("sabaoth").?.kind);
     try testing.expectEqualStrings("mybot", f.srv.st.get("sabaoth").?.harness.?);
+
+    // Summon Archon omitting `agent` (e.g. from Pleroma UI dialog) uses configured default_agent ("mybot")
+    const s_def = try f.command(&f.srv.admin_token, null, "{\"summon\":{\"name\":\"Iao\",\"goal\":\"test default\",\"cwd\":\"C:\\\\w\"}}");
+    try testing.expectEqual(@as(u16, 200), s_def.status);
+    try testing.expectEqual(model.AgentKind.custom, f.srv.st.get("iao").?.kind);
+    try testing.expectEqualStrings("mybot", f.srv.st.get("iao").?.harness.?);
+
+    // Explicit `agent: "claude"` overrides configured default_agent
+    const s_cl = try f.command(&f.srv.admin_token, null, "{\"summon\":{\"name\":\"Horaios\",\"goal\":\"test explicit\",\"cwd\":\"C:\\\\w\",\"agent\":\"claude\"}}");
+    try testing.expectEqual(@as(u16, 200), s_cl.status);
+    try testing.expectEqual(model.AgentKind.claude, f.srv.st.get("horaios").?.kind);
+    try testing.expectEqual(@as(?[]const u8, null), f.srv.st.get("horaios").?.harness);
+
+    // Spawn Familiar omitting `agent` uses configured default_familiar ("copilot")
+    const sp_def = try f.agentCommand("sabaoth", "{\"spawn\":{\"slug\":\"cp-def\"}}");
+    try testing.expectEqual(@as(u16, 200), sp_def.status);
+    try testing.expectEqual(model.AgentKind.custom, f.srv.st.get("sabaoth/cp-def").?.kind);
+    try testing.expectEqualStrings("copilot", f.srv.st.get("sabaoth/cp-def").?.harness.?);
 
     // Spawn Familiar using preset slug directly in `agent`
     const sp = try f.agentCommand("sabaoth", "{\"spawn\":{\"slug\":\"cp\",\"agent\":\"copilot\",\"model\":\"gpt-5\"}}");

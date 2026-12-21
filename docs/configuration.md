@@ -36,7 +36,9 @@ Secrets (agent tokens, Anthropic API keys, and optional ANU QRNG API keys) are n
 | `PLEROMA_UI_CMD` | Override UI launch command (e.g. `"ladybird-rex {ui_url}"`) | `<data>/config.json` `"ui"` |
 | `PLEROMA_UI_DIR` | Host a static web UI folder at `/ui/` (for headless Ladybird / browser UIs) | Unset (disabled) |
 | `PLEROMA_NO_UI` | Set to `1` to skip launching any UI tab on `pleroma up` | Unset |
-| `PLEROMA_DEFAULT_AGENT` | Default harness for `pleroma summon` when `--agent` is omitted | `"claude"` (or first configured default) |
+| `PLEROMA_DEFAULT_AGENT` | Default harness for `pleroma summon` when `--agent` is omitted | `"claude"` (or `default_agent` in `config.json`) |
+| `PLEROMA_DEFAULT_FAMILIAR` | Default harness for `pleroma spawn` / `pleroma_spawn` when `agent` is omitted | `"claude"` (or `default_familiar` in `config.json`) |
+| `PLEROMA_DEFAULT_AEON` | Default harness for Aeons (e.g. Horos, the Verifier) | `"claude"` (or `default_aeon` in `config.json`) |
 | `PLEROMA_ARCHON_SKILL` | Optional Claude Code skill slash-prefix prepended to Claude Archon's initial prompt (e.g. `my-skill`) | `""` (disabled) |
 | `PLEROMA_API_BILLING` | Set to `0` or `1` to override `api_billing.enabled` ([billing.md](billing.md)) | `<data>/config.json` |
 | `PLEROMA_ANU_QRNG_KEY` | Optional ANU Quantum Random Numbers API key ([quantum-kamea.md](quantum-kamea.md)) | `<data>/anu-qrng.key`, else OS CSPRNG |
@@ -50,6 +52,8 @@ Create `<data>/config.json` manually, or let `pleroma harness` / `pleroma ui` / 
 ```json
 {
   "default_agent": "claude",
+  "default_familiar": "claude",
+  "default_aeon": "claude",
   "archon_skill": "",
   "rex": "",
   "claude": ""

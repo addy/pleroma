@@ -56,6 +56,8 @@ pub const Inputs = struct {
     archon_skill: []const u8 = "",
     /// Enabled custom/preset harnesses from `<data>/config.json`.
     harnesses: []const config.HarnessSpec = &.{},
+    /// Configured default Aeon harness (`"claude"` or a custom harness slug).
+    default_aeon: []const u8 = "claude",
     /// Optional environment for PATH lookup of custom harnesses and PLEROMA_API_BILLING.
     env: ?*const std.process.Environ.Map = null,
     /// Resolved UI configuration from `<data>/config.json` + env.
@@ -201,12 +203,29 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
         },
     }
     // custom harnesses from config.json
+    var agy_configured = false;
     for (custom_probes.items) |cp| {
+        if (std.mem.eql(u8, cp.name, "agy") or std.mem.eql(u8, cp.exe, "agy")) agy_configured = true;
         const label = try std.fmt.allocPrint(arena, "harness {s}", .{cp.name});
         if (cp.found) |p| {
             try list.append(arena, .{ .name = label, .status = .ok, .detail = p });
         } else {
             try list.append(arena, .{ .name = label, .status = .warn, .detail = try std.fmt.allocPrint(arena, "{s} not found on PATH", .{cp.exe}) });
+        }
+    }
+    if (agy_configured) {
+        const agy_mcp_path = try std.fs.path.join(arena, &.{ in.home, ".gemini", "config", "mcp_config.json" });
+        const has_pleroma = blk: {
+            const v = readJson(arena, agy_mcp_path) orelse break :blk false;
+            if (v != .object) break :blk false;
+            const servers = v.object.get("mcpServers") orelse break :blk false;
+            if (servers != .object) break :blk false;
+            break :blk servers.object.get("pleroma") != null;
+        };
+        if (has_pleroma) {
+            try list.append(arena, .{ .name = "agy mcp", .status = .ok, .detail = try std.fmt.allocPrint(arena, "pleroma registered ({s})", .{agy_mcp_path}) });
+        } else {
+            try list.append(arena, .{ .name = "agy mcp", .status = .warn, .detail = "pleroma not registered in ~/.gemini/config/mcp_config.json (run: agy mcp add pleroma pleroma mcp)" });
         }
     }
     // Fail ONLY if zero agent harnesses are found.
@@ -266,14 +285,16 @@ pub fn checks(arena: Allocator, in: Inputs) ![]const Check {
     }
     // aeon home: Claude asks to trust a new folder inside a git repo, so Horos couldn't start
     const aeon_home = try std.fs.path.join(arena, &.{ homes.aeon_homes, model.aeons[0].id });
+    const aeon_is_claude = std.mem.eql(u8, in.default_aeon, "claude");
     const claude_ok_aeon = if (claude_json) |v| trust.claudeTrusted(v, aeon_home) else false;
     if (gitRootAbove(io, aeon_home, in.home)) |root| {
         try list.append(arena, .{ .name = "aeon home", .status = .fail, .detail = try std.fmt.allocPrint(arena, "{s} is inside the git repo at {s}, where Claude asks to trust a new folder, so Horos couldn't start. Horos's home must not be in a git repo.", .{ aeon_home, root }) });
-    } else if (!claude_ok_aeon) {
+    } else if (aeon_is_claude and !claude_ok_aeon) {
         try list.append(arena, .{ .name = "aeon home", .status = .warn, .detail = try std.fmt.allocPrint(arena, "Claude doesn't trust {s}: the first review is refused until you open Claude Code there once and accept", .{aeon_home}) });
     } else {
         const made = if (Dir.cwd().statFile(io, aeon_home, .{})) |_| true else |_| false;
-        try list.append(arena, .{ .name = "aeon home", .status = .ok, .detail = if (made) aeon_home else try std.fmt.allocPrint(arena, "{s} (made at the first review)", .{aeon_home}) });
+        const suffix = if (!aeon_is_claude) try std.fmt.allocPrint(arena, " ({s})", .{in.default_aeon}) else "";
+        try list.append(arena, .{ .name = "aeon home", .status = .ok, .detail = if (made) try std.fmt.allocPrint(arena, "{s}{s}", .{ aeon_home, suffix }) else try std.fmt.allocPrint(arena, "{s}{s} (made at the first review)", .{ aeon_home, suffix }) });
     }
 
     // qrng: never a fail, since every draw falls back to the OS CSPRNG
@@ -523,6 +544,7 @@ pub fn cli(gpa: Allocator, args: []const []const u8) !u8 {
         .keys_supported = platform.is_windows,
         .archon_skill = config.resolveArchonSkill(env, cfg),
         .harnesses = cfg.harnesses,
+        .default_aeon = config.resolveDefaultAeon(env, cfg),
         .env = env,
         .ui = ui_cfg,
         .ui_exe = ui_exe,

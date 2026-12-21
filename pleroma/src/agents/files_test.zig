@@ -355,3 +355,36 @@ test "the GitHub lines say the user does gated actions while requests are off" {
     try files.writeAdapters(arena, io, t.path, shared, exe);
     try expectFile(t.tmp.dir, "adapters/roles/archon.md", roles.archon ++ "\n" ++ approvals_roles.archon_approvals);
 }
+
+test "writeAdapters writes proteus direct MCP config and renders configured harnesses in archon.md" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var t = try Tmp.init();
+    defer t.deinit();
+    const shared = "C:\\D\\shared";
+
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    const pmcp = try t.tmp.dir.readFileAlloc(io, "adapters/proteus/mcp.json", arena, .limited(64 * 1024));
+    try testing.expect(std.mem.find(u8, pmcp, "\"command\":\"/C/p/pleroma.exe\"") != null);
+    try testing.expect(std.mem.find(u8, pmcp, "\"expose\":\"direct\"") != null);
+    try testing.expect(std.mem.find(u8, pmcp, "\"args\":[\"mcp\"]") != null);
+    try testing.expectEqualStrings("/usr/local/bin/pleroma", try configs.proteusExePath(arena, "/usr/local/bin/pleroma"));
+    const agy_agent = try t.tmp.dir.readFileAlloc(io, "adapters/agy/agent-settings.json", arena, .limited(64 * 1024));
+    try testing.expectEqualStrings(try configs.agyAgentSettings(arena), agy_agent);
+    try testing.expect(std.mem.find(u8, agy_agent, "\"mcp(pleroma/*)\"") != null);
+    const agy_aeon = try t.tmp.dir.readFileAlloc(io, "adapters/agy/aeon-settings.json", arena, .limited(64 * 1024));
+    try testing.expectEqualStrings(try configs.agyAeonSettings(arena), agy_aeon);
+    try testing.expect(std.mem.find(u8, agy_aeon, "\"allowNonWorkspaceAccess\":false") != null);
+    try testing.expect(std.mem.find(u8, agy_aeon, "\"mcp(pleroma/*)\"") != null);
+    try testing.expect(std.mem.find(u8, agy_aeon, "\"write_file(*)\"") != null);
+    try testing.expect(std.mem.find(u8, agy_aeon, "\"command(*)\"") != null);
+
+    try t.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"default_agent\":\"agy\",\"default_familiar\":\"proteus\",\"harnesses\":{\"agy\":\"preset:agy\",\"proteus\":\"preset:proteus\"}}\n" });
+    try files.writeAdapters(arena, io, t.path, shared, exe);
+    const archon = try t.tmp.dir.readFileAlloc(io, "adapters/roles/archon.md", arena, .limited(64 * 1024));
+    try testing.expect(std.mem.find(u8, archon, "## Configured harnesses") != null);
+    try testing.expect(std.mem.find(u8, archon, "Default Familiar harness: `proteus`") != null);
+    try testing.expect(std.mem.find(u8, archon, "`agy`") != null);
+    try testing.expect(std.mem.find(u8, archon, "`proteus`") != null);
+}

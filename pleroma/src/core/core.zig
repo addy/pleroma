@@ -56,7 +56,7 @@ pub const Command = union(enum) {
         /// Set by serve's preflight: why the API can't be used now. An API spawn then runs on the subscription.
         api_unavailable: ?[]const u8 = null,
     },
-    send: struct { to: []const u8, text: []const u8, reply_to: ?u64 = null },
+    send: struct { to: []const u8, text: []const u8, reply_to: ?u64 = null, wake: bool = false },
     mark_read: struct { through: u64 },
     ask: struct { text: []const u8, choices: []const []const u8 = &.{} },
     answer: struct { ask: u64, text: []const u8 },
@@ -102,7 +102,7 @@ pub const Command = union(enum) {
     /// The user wakes an Aeon. A missing one is created in cwd and launched; a sleeping or lost
     /// one starts a fresh conversation. serve's preflight sets cwd to the Aeon's home while he is
     /// missing (a caller's value is replaced), and clears it once he exists.
-    wake_aeon: struct { aeon: []const u8, cwd: ?[]const u8 = null },
+    wake_aeon: struct { aeon: []const u8, cwd: ?[]const u8 = null, agent: AgentKind = .claude, harness: ?[]const u8 = null },
     /// The user puts an Aeon to sleep: his tab closes now.
     sleep_aeon: struct { aeon: []const u8 },
     /// serve is stopping: every Aeon not asleep sleeps, with cause server_stop.
@@ -112,7 +112,7 @@ pub const Command = union(enum) {
     /// The packer wrote a round's review packet, or couldn't (failed says why).
     /// aeon_home: Horos's home, made and trusted by the packer.
     /// fingerprint: the folder's, taken before Horos launches. author_dir: he may read the folder.
-    packet_written: struct { agent: []const u8, round: u32, aeon_home: ?[]const u8 = null, failed: ?[]const u8 = null, fingerprint: ?[]const u8 = null, author_dir: bool = false },
+    packet_written: struct { agent: []const u8, round: u32, aeon_home: ?[]const u8 = null, failed: ?[]const u8 = null, fingerprint: ?[]const u8 = null, author_dir: bool = false, aeon_agent: AgentKind = .claude, aeon_harness: ?[]const u8 = null },
     /// An Archon asks Pleroma to run a gated GitHub action. action is what runs (JSON), display
     /// what the user sees, summary its one line. serve's preflight sets rule (null: approvals is
     /// off), login, head, conditions (a merge's defaults), summary, display and refused (why it
@@ -224,6 +224,9 @@ const Handler = struct {
     queue_moved: bool = false,
     /// Horos's home, from packet_written: what creates him for his first review.
     aeon_home: ?[]const u8 = null,
+    aeon_agent: AgentKind = .claude,
+    aeon_harness: ?[]const u8 = null,
+    aeon_engine_set: bool = false,
 
     fn run(h: *Handler, cmd: Command) error{OutOfMemory}!Result {
         if (h.caller == .agent) {
@@ -287,7 +290,7 @@ const Handler = struct {
     // ---- commands -------------------------------------------------------
 
     fn summon(h: *Handler, c: @FieldType(Command, "summon")) Verdict {
-        if (h.caller != .user) return refusal(.forbidden, "Only the user summons Archons.");
+        if (h.caller != .user and h.caller != .abraxas) return refusal(.forbidden, "Only the user or Abraxas summons Archons.");
         // With quantum and no name, the name is drawn among these, after every check.
         var free: std.ArrayList([]const u8) = .empty;
         const given: ?[]const u8 = if (c.name) |wanted| blk: {
@@ -531,11 +534,23 @@ const Handler = struct {
     }
 
     fn send(h: *Handler, c: @FieldType(Command, "send")) Verdict {
+        if (h.caller == .abraxas) return h.sendFromAbraxas(c);
         const from = h.callerAgent() orelse return switch (h.caller) {
             .user => refusal(.forbidden, "Answer in the Archon's chat, or with pleroma answer."),
             else => refusal(.forbidden, "Only agents send mail."),
         };
         if (try h.checkText("text", c.text)) |r| return r;
+        if (from.role == .archon and std.ascii.eqlIgnoreCase(c.to, model.abraxas_sender)) {
+            if (c.reply_to) |seq| {
+                const m = h.state.mailBySeq(seq) orelse return try h.refuseFmt(.bad_input, "No mail {d} to reply to.", .{seq});
+                if (std.mem.eql(u8, m.from, model.system_sender)) return refusal(.bad_input, "Mail from pleroma can't be replied to.");
+                if (!std.mem.eql(u8, m.to, from.id) or !std.mem.eql(u8, m.from, model.abraxas_sender)) {
+                    return try h.refuseFmt(.bad_input, "Mail {d} isn't from {s} to you.", .{ seq, model.abraxas_name });
+                }
+            }
+            try h.emit(.{ .mail_sent = .{ .from = from.id, .to = model.abraxas_sender, .text = c.text, .reply_to = c.reply_to } });
+            return null;
+        }
         const target = switch (try routing.resolveAddress(h.arena, h.state, from, c.to)) {
             .agent => |a| a,
             .refused => |r| return r,
@@ -553,7 +568,54 @@ const Handler = struct {
         return null;
     }
 
+    fn sendFromAbraxas(h: *Handler, c: @FieldType(Command, "send")) Verdict {
+        if (try h.checkText("text", c.text)) |r| return r;
+        if (std.ascii.eqlIgnoreCase(c.to, model.abraxas_sender)) return refusal(.bad_route, "You can't message yourself.");
+        if (model.aeonByName(c.to)) |k| return try h.refuseFmt(.bad_route, "{s} is an Aeon; Aeons receive no mail.", .{k.name});
+        for (h.state.agents()) |a| {
+            if (a.role != .familiar) continue;
+            if (std.mem.eql(u8, a.id, c.to) or std.ascii.eqlIgnoreCase(a.name, c.to)) {
+                const owner = h.state.get(a.archon.?).?;
+                return try h.refuseFmt(.bad_route, "{s} belongs to {s}. Message {s} instead.", .{ a.name, owner.name, owner.name });
+            }
+        }
+        const target = switch (try routing.resolveArchon(h.arena, h.state, c.to)) {
+            .agent => |a| a,
+            .refused => |r| return r,
+        };
+        if (model.isFinal(target.state)) {
+            return try h.refuseFmt(.bad_state, "{s} is {s} and can't read mail.", .{ target.name, model.stateWord(target.state) });
+        }
+        if (c.reply_to) |seq| {
+            const m = h.state.mailBySeq(seq) orelse return try h.refuseFmt(.bad_input, "No mail {d} to reply to.", .{seq});
+            if (!std.mem.eql(u8, m.to, model.abraxas_sender) or !std.mem.eql(u8, m.from, target.id)) {
+                return try h.refuseFmt(.bad_input, "Mail {d} isn't from {s} to Abraxas.", .{ seq, target.name });
+            }
+        }
+        const to = target.id;
+        const was_sleeping = target.state == .sleeping;
+        if (was_sleeping and c.wake) {
+            const mode: LaunchMode = if (target.session_id != null) .@"resume" else .fresh;
+            try h.withdrawInstructions(to);
+            try h.effect(.{ .create_session = .{ .archon = to } });
+            try h.launch(to, mode, mode == .fresh and target.kind == .claude);
+            try h.step(to, .wake);
+        }
+        try h.emit(.{ .mail_sent = .{ .from = model.abraxas_sender, .to = to, .text = c.text, .reply_to = c.reply_to } });
+        if (!was_sleeping or c.wake) {
+            try h.effect(.{ .notify_mail = .{ .agent = to } });
+        }
+        return null;
+    }
+
     fn markRead(h: *Handler, c: @FieldType(Command, "mark_read")) Verdict {
+        if (h.caller == .abraxas) {
+            if (c.through >= h.state.nextSeq()) return try h.refuseFmt(.bad_input, "through {d} is past the last line.", .{c.through});
+            if (c.through > h.state.abraxas_read_through) {
+                try h.emit(.{ .mail_read = .{ .agent = model.abraxas_sender, .through = c.through } });
+            }
+            return null;
+        }
         const me = h.callerAgent() orelse return refusal(.forbidden, "Only agents read mail.");
         if (c.through >= h.state.nextSeq()) return try h.refuseFmt(.bad_input, "through {d} is past the last line.", .{c.through});
         const id = me.id;
@@ -826,6 +888,9 @@ const Handler = struct {
         }
         try h.emit(.{ .review_queued = .{ .agent = id, .round = c.round, .fingerprint = c.fingerprint, .author_dir = if (c.author_dir) true else null } });
         h.aeon_home = c.aeon_home;
+        h.aeon_agent = c.aeon_agent;
+        h.aeon_harness = c.aeon_harness;
+        h.aeon_engine_set = true;
         h.queue_moved = true;
         return null;
     }
@@ -844,7 +909,7 @@ const Handler = struct {
         const kind = model.aeons[0];
         const a = h.state.get(kind.id) orelse {
             const home = h.aeon_home orelse return;
-            try h.createAeon(kind, home);
+            try h.createAeon(kind, home, h.aeon_agent, h.aeon_harness);
             return h.startHead(head_id);
         };
         if (a.aeon.?.reviewing != null) return;
@@ -853,7 +918,11 @@ const Handler = struct {
             .starting => if (a.rex_block == null) return h.startHead(head_id),
             else => {},
         }
-        try h.relaunchAeon(kind.id, .review);
+        if (h.aeon_engine_set) {
+            try h.relaunchAeonWithEngine(kind.id, .review, h.aeon_agent, h.aeon_harness);
+        } else {
+            try h.relaunchAeon(kind.id, .review);
+        }
         try h.startHead(head_id);
     }
 
@@ -972,7 +1041,7 @@ const Handler = struct {
         const g = target.gate.?;
         const n = g.round;
         const summary = try h.arena.dupe(u8, g.summary orelse "");
-        const mark: []const u8 = if (target.kind == .claude) ", same-model review" else "";
+        const mark: []const u8 = if (sameEngine(target, me)) ", same-model review" else "";
         const archon_id = target.archon.?;
         const archon_name = h.state.get(archon_id).?.name;
         h.queue_moved = true;
@@ -1056,7 +1125,7 @@ const Handler = struct {
             .same => return null,
             .to => {},
         }
-        try h.pauseOne(target.id, h.caller == .user);
+        try h.pauseOne(target.id, h.caller == .user or h.caller == .abraxas);
         return null;
     }
 
@@ -1078,7 +1147,8 @@ const Handler = struct {
         if (notify_archon) {
             const a = h.state.get(id).?;
             const archon_id = a.archon.?;
-            const text = try std.fmt.allocPrint(h.arena, "The user paused {s}. Re-scope its task, then resume it with pleroma_resume or spawn a new Familiar.", .{a.name});
+            const actor: []const u8 = if (h.caller == .abraxas) model.abraxas_name else "The user";
+            const text = try std.fmt.allocPrint(h.arena, "{s} paused {s}. Re-scope its task, then resume it with pleroma_resume or spawn a new Familiar.", .{ actor, a.name });
             try h.emit(.{ .mail_sent = .{ .from = model.system_sender, .to = archon_id, .text = text } });
             try h.effect(.{ .notify_mail = .{ .agent = archon_id } });
         }
@@ -1106,6 +1176,7 @@ const Handler = struct {
                 const who = switch (h.caller) {
                     .agent => |caller_id| h.state.get(caller_id).?.name,
                     .user => "the user",
+                    .abraxas => model.abraxas_name,
                     .system => "Pleroma",
                 };
                 try h.moveToSubscription(id, .by_hand, try std.fmt.allocPrint(h.arena, "{s} asked for it", .{who}), false);
@@ -1123,7 +1194,7 @@ const Handler = struct {
     }
 
     fn sleep(h: *Handler, c: @FieldType(Command, "sleep")) Verdict {
-        if (h.caller != .user) return refusal(.forbidden, "Only the user puts Archons to sleep.");
+        if (h.caller != .user and h.caller != .abraxas) return refusal(.forbidden, "Only the user or Abraxas puts Archons to sleep.");
         if (c.archon) |name| {
             const a = switch (try routing.resolveArchon(h.arena, h.state, name)) {
                 .agent => |a| a,
@@ -1171,7 +1242,7 @@ const Handler = struct {
     }
 
     fn wake(h: *Handler, c: @FieldType(Command, "wake")) Verdict {
-        if (h.caller != .user) return refusal(.forbidden, "Only the user wakes Archons.");
+        if (h.caller != .user and h.caller != .abraxas) return refusal(.forbidden, "Only the user or Abraxas wakes Archons.");
         const a = switch (try routing.resolveArchon(h.arena, h.state, c.archon)) {
             .agent => |a| a,
             .refused => |r| return r,
@@ -1191,24 +1262,28 @@ const Handler = struct {
     // ---- Aeons ----------------------------------------------------------
 
     fn wakeAeon(h: *Handler, c: @FieldType(Command, "wake_aeon")) Verdict {
-        if (h.caller != .user) return refusal(.forbidden, "Only the user wakes Aeons.");
+        if (h.caller != .user and h.caller != .abraxas) return refusal(.forbidden, "Only the user or Abraxas wakes Aeons.");
         const kind = model.aeonByName(c.aeon) orelse return try h.noSuchAeon(c.aeon);
         if (c.cwd) |d| if (try h.checkLine("cwd", d)) |r| return r;
+        if (c.agent == .custom) {
+            const hs = c.harness orelse return refusal(.bad_input, "harness is required when agent is custom.");
+            if (try h.checkHarnessSlug(hs)) |r| return r;
+        }
         const a = h.state.get(kind.id) orelse {
             const cwd = c.cwd orelse return try h.refuseFmt(.bad_state, "{s} doesn't exist yet, and no folder was given for him.", .{kind.name});
-            try h.createAeon(kind, cwd);
+            try h.createAeon(kind, cwd, c.agent, c.harness);
             try h.wakeReview(kind.id);
             return null;
         };
         if (h.peek(a, .wake) != .to) return try h.refuseFmt(.bad_state, "{s} is {s}; he is already awake.", .{ a.name, model.stateWord(a.state) });
-        try h.relaunchAeon(kind.id, .wake);
+        try h.relaunchAeonWithEngine(kind.id, .wake, c.agent, c.harness);
         try h.wakeReview(kind.id);
         return null;
     }
 
     /// Named sleepAeonCmd: sleepAeon is the helper it calls.
     fn sleepAeonCmd(h: *Handler, c: @FieldType(Command, "sleep_aeon")) Verdict {
-        if (h.caller != .user) return refusal(.forbidden, "Only the user puts Aeons to sleep.");
+        if (h.caller != .user and h.caller != .abraxas) return refusal(.forbidden, "Only the user or Abraxas puts Aeons to sleep.");
         const kind = model.aeonByName(c.aeon) orelse return try h.noSuchAeon(c.aeon);
         const a = h.state.get(kind.id) orelse return try h.refuseFmt(.no_such_agent, "{s} doesn't exist yet.", .{kind.name});
         switch (h.peek(a, .sleep)) {
@@ -1264,15 +1339,27 @@ const Handler = struct {
 
     /// A new Aeon: aeon_created in cwd, then his first launch. No create_session
     /// (he has no Archon session) and no genesis (he has no Kamea).
-    fn createAeon(h: *Handler, kind: model.AeonKind, cwd: []const u8) Error!void {
-        try h.emit(.{ .aeon_created = .{ .id = kind.id, .name = kind.name, .cwd = cwd } });
-        try h.launch(kind.id, .start, true);
+    fn createAeon(h: *Handler, kind: model.AeonKind, cwd: []const u8, agent: AgentKind, harness: ?[]const u8) Error!void {
+        try h.emit(.{ .aeon_created = .{
+            .id = kind.id,
+            .name = kind.name,
+            .cwd = cwd,
+            .agent = if (agent == .claude) null else agent,
+            .harness = if (agent == .claude) null else harness,
+        } });
+        try h.launch(kind.id, .start, agent == .claude);
     }
 
     /// A fresh conversation for an Aeon, then input's state change. A tab he
     /// still has open closes by its ids first, since launched clears the binding.
     /// A sleeping Aeon's tab already closed when he slept.
     fn relaunchAeon(h: *Handler, id: []const u8, input: machine.Input) Error!void {
+        const a = h.state.get(id).?;
+        try h.relaunchAeonWithEngine(id, input, a.kind, a.harness);
+    }
+
+    /// Like `relaunchAeon`, optionally switching the Aeon's harness engine when config changed.
+    fn relaunchAeonWithEngine(h: *Handler, id: []const u8, input: machine.Input, next_agent: AgentKind, next_harness: ?[]const u8) Error!void {
         const a = h.state.get(id).?;
         if (a.state != .sleeping) if (a.rex_session) |session| if (a.rex_window) |window| {
             try h.effect(.{ .close_tab = .{
@@ -1282,7 +1369,9 @@ const Handler = struct {
                 .window = try h.arena.dupe(u8, window),
             } });
         };
-        try h.launch(id, .fresh, true);
+        const norm_harness: ?[]const u8 = if (next_agent == .claude) null else next_harness;
+        const engine_changed = a.kind != next_agent or !eqlOptStr(a.harness, norm_harness);
+        try h.launchFull(id, .fresh, next_agent == .claude, "", if (engine_changed) next_agent else null, if (engine_changed) norm_harness else null);
         try h.step(id, input);
     }
 
@@ -1372,6 +1461,13 @@ const Handler = struct {
         if (!c.kind.agentWritable()) return refusal(.bad_input, "kind must be note, decision, result, checkpoint or files.");
         if (try h.checkText("text", c.text)) |r| return r;
         const id = me.id;
+        // Calling codex_add while holding an untaken review proves the Aeon took his review.
+        if (me.role == .aeon) {
+            if (me.aeon) |r| if (r.reviewing) |reviewing| if (!r.taken) {
+                const familiar_id = try h.arena.dupe(u8, reviewing);
+                try h.emit(.{ .review_taken = .{ .agent = familiar_id, .round = r.round } });
+            };
+        }
         // An Aeon belongs to no Archon: his entries are filed under his own id.
         try h.emit(.{ .codex_added = .{ .agent = id, .archon = me.ownerArchon() orelse id, .kind = c.kind, .text = c.text } });
         if (c.kind == .checkpoint) try h.checkpointReached(id, .checkpoint);
@@ -1578,7 +1674,17 @@ const Handler = struct {
             break :blk try h.lostReview(reviewing, r.lost, a.rex_block != null);
         };
         switch (c.status.state) {
-            .working => try h.step(id, .program_working),
+            .working => {
+                // Custom Aeon harnesses have no Claude UserPromptSubmit hook; Rex reporting the
+                // pane working proves the review launch took its prompt.
+                if (a.role == .aeon and a.kind == .custom) {
+                    if (a.aeon) |r| if (r.reviewing) |reviewing| if (!r.taken) {
+                        const familiar_id = try h.arena.dupe(u8, reviewing);
+                        try h.emit(.{ .review_taken = .{ .agent = familiar_id, .round = r.round } });
+                    };
+                }
+                try h.step(id, .program_working);
+            },
             .idle, .done, .@"error" => {
                 const to_idle = switch (h.peek(a, .program_idle)) {
                     .to => |to| to == .idle,
@@ -1818,7 +1924,7 @@ const Handler = struct {
         const by_user = switch (h.caller) {
             .user => true,
             .agent => |id| if (std.mem.eql(u8, id, r.archon)) false else return try h.refuseFmt(.forbidden, "Request {d} isn't yours.", .{c.request}),
-            .system => return refusal(.forbidden, "Only the request's Archon or the user withdraws it."),
+            .abraxas, .system => return refusal(.forbidden, "Only the request's Archon or the user withdraws it."),
         };
         switch (r.status) {
             .pending, .waiting => {},
@@ -2265,10 +2371,22 @@ const Handler = struct {
 
     /// launch, with this launch's first prompt ("" for the recipe's own).
     fn launchWith(h: *Handler, agent_id: []const u8, mode: LaunchMode, new_session: bool, prompt: []const u8) Error!void {
+        try h.launchFull(agent_id, mode, new_session, prompt, null, null);
+    }
+
+    /// launchWith, with optional engine override fields for Aeon relaunches.
+    fn launchFull(h: *Handler, agent_id: []const u8, mode: LaunchMode, new_session: bool, prompt: []const u8, agent_kind: ?AgentKind, harness: ?[]const u8) Error!void {
         const token = identity.mint(h.ctx.random);
         const hash_hex = try h.arena.dupe(u8, &identity.hashToHex(identity.hash(&token)));
         const session: ?[]const u8 = if (new_session) try h.arena.dupe(u8, &identity.uuidV4(h.ctx.random)) else null;
-        try h.emit(.{ .launched = .{ .agent = agent_id, .token_hash = hash_hex, .session_id = session, .mode = mode } });
+        try h.emit(.{ .launched = .{
+            .agent = agent_id,
+            .token_hash = hash_hex,
+            .session_id = session,
+            .mode = mode,
+            .agent_kind = agent_kind,
+            .harness = harness,
+        } });
         try h.effect(.{ .launch = .{ .agent = agent_id, .token = token, .mode = mode, .prompt = try h.arena.dupe(u8, prompt) } });
     }
 
@@ -2322,6 +2440,20 @@ const Handler = struct {
         }
     }
 };
+
+fn sameEngine(a: *const Agent, b: *const Agent) bool {
+    if (a.kind != b.kind) return false;
+    if (a.kind == .claude) return true;
+    const ah = a.harness orelse return false;
+    const bh = b.harness orelse return false;
+    return std.mem.eql(u8, ah, bh);
+}
+
+fn eqlOptStr(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null and b == null) return true;
+    if (a == null or b == null) return false;
+    return std.mem.eql(u8, a.?, b.?);
+}
 
 /// The states a switched Familiar's process is relaunched from.
 fn relaunchable(s: AgentState) bool {

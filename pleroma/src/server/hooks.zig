@@ -154,7 +154,14 @@ fn plural(n: usize) []const u8 {
 fn senders(arena: Allocator, state: *const state_mod.State, unread: []const *const state_mod.Mail) ![]const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     for (unread) |m| {
-        const name = if (std.mem.eql(u8, m.from, model.system_sender)) "Pleroma" else if (state.get(m.from)) |a| a.name else m.from;
+        const name = if (std.mem.eql(u8, m.from, model.system_sender))
+            "Pleroma"
+        else if (std.mem.eql(u8, m.from, model.abraxas_sender))
+            model.abraxas_name
+        else if (state.get(m.from)) |a|
+            a.name
+        else
+            m.from;
         for (names.items) |n| {
             if (std.mem.eql(u8, n, name)) break;
         } else try names.append(arena, name);
